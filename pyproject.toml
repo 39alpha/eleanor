@@ -9,6 +9,7 @@ license = {file = "LICENSE"}
 dependencies = [
   "click>=8.5.1",
   "duckdb>=2.0.1",
+  "eq36==0.5.0",
   "numpy>=2.5.5",
   "pandas>=3.1.2",
   "psycopg[binary]>=3.3.10",

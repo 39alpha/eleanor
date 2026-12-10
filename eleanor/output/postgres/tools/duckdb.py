@@ -163,8 +163,8 @@ def export_duckdb(
 
             for table in schema.TABLES:
                 if no_export_empty:
-                    result = conn.sql(f"SELECT COUNT(*) FROM pg.{table.name}").fetchone()
-                    if result and result[0] == 0:
+                    ((count,),) = conn.sql(f"SELECT COUNT(*) FROM pg.{table.name}").fetchall()
+                    if count == 0:
                         if verbose:
                             print(f"    Skipping empty table {table.name}")
                         continue

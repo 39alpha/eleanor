@@ -42,8 +42,8 @@ class _Result:
     def __init__(self, row: tuple[int]) -> None:
         self.row = row
 
-    def fetchone(self) -> tuple[int]:
-        return self.row
+    def fetchall(self) -> list[tuple[int]]:
+        return [self.row]
 
 
 class _FakeConnection:
@@ -164,8 +164,7 @@ def test_secret_is_accepted_by_duckdb_and_redacts_password(
     )
     _ = postgres_extension.sql(tools._secret(settings))
 
-    row = postgres_extension.sql("SELECT secret_string FROM duckdb_secrets() WHERE name = 'pg_export'").fetchone()
-    assert row is not None
+    (row,) = postgres_extension.sql("SELECT secret_string FROM duckdb_secrets() WHERE name = 'pg_export'").fetchall()
     secret = cast(str, row[0])
     assert "password=redacted" in secret
     assert "host=db.example.org" in secret

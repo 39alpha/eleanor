@@ -129,8 +129,8 @@ def test_export_preserves_column_values(seeded_db: PostgresDatabaseSettings, tmp
     export_duckdb(seeded_db, db_file=db_file)
 
     with duckdb.connect(db_file, read_only=True) as conn:
-        row = conn.sql("SELECT id, tags, eleanor_version, raw->>'name' FROM orders WHERE name = 'alpha'").fetchone()
-        assert row == (_ORDER_IDS[0], ["x", "y"], "1.0.0", "alpha")
+        rows = conn.sql("SELECT id, tags, eleanor_version, raw->>'name' FROM orders WHERE name = 'alpha'").fetchall()
+        assert rows == [(_ORDER_IDS[0], ["x", "y"], "1.0.0", "alpha")]
         vs = conn.sql("SELECT id, order_id, temperature, error FROM variable_space").fetchall()
         assert vs == [(_VS_ID, _ORDER_IDS[0], 25.0, None)]
 

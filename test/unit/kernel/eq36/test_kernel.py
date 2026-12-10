@@ -8,28 +8,31 @@ from types import SimpleNamespace
 from typing import cast
 from unittest import TestCase, mock
 
+import numpy as np
+from eq36.outputs import Data1
+from eq36.outputs.data1 import AqueousSpecies
+from eq36.polynomials import PiecewisePolynomial, Polynomial
+
 import eleanor.equilibrium_space as es
 import eleanor.variable_space as vs
-import numpy as np
 from eleanor.config.kernel import KernelConfig
 from eleanor.constraints.point_builder import PointBuilder
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.eq36.codes import RunCode
-from eleanor.kernel.eq36.data1 import BasisSpecies, Data1
 from eleanor.kernel.eq36.kernel import (
-    Eq36Kernel,
     FILTER_CONDITIONS,
+    Eq36Kernel,
     _matches_query,
     _require_float,
 )
 from eleanor.kernel.eq36.settings import (
+    FILTER_OPERATIONS,
     IOPG_1,
     IOPT_1,
     IOPT_4,
     Eq3Settings,
     Eq6Settings,
     Eq36Settings,
-    FILTER_OPERATIONS,
 )
 from eleanor.kernel.exceptions import EleanorKernelError, EleanorKernelWarning
 from eleanor.kernel.settings import KernelSettings
@@ -93,7 +96,7 @@ class _DummyCurve:
         self._in_domain = in_domain
         self._pressure = pressure
 
-    def temperature_in_domain(self, _T):
+    def in_domain(self, _T):
         return self._in_domain
 
     def __call__(self, _T):
@@ -114,7 +117,16 @@ class TestEq36Kernel(TestCase):
     """
 
     def _data1(self) -> Data1:
-        return Data1(Path("fake"), {}, {}, {}, {}, {}, {}, {}, None)
+        return Data1(
+            activity_model="SEDH",
+            elements={},
+            aqueous_species={},
+            minerals={},
+            liquids={},
+            gases={},
+            solid_solutions={},
+            tp_curve=PiecewisePolynomial(pieces=(Polynomial(domain=(0.0, 300.0), coeffs=(1.0,)),)),
+        )
 
     def _settings(self, with_eq6=True) -> Eq36Settings:
         return Eq36Settings(
@@ -147,7 +159,7 @@ class TestEq36Kernel(TestCase):
             kernel.get_atomic_weight("Na")
 
         kernel._setup = True
-        kernel._data1s = cast(list[Data1], [SimpleNamespace(elements={"Na": 22.99})])
+        kernel._data1s = cast(list[tuple[Path, Data1]], [(Path("a.d1"), SimpleNamespace(elements={"Na": 22.99}))])
         self.assertEqual(kernel.get_atomic_weight("Na"), 22.99)
         self.assertIsNone(kernel.get_atomic_weight("Cl"))
 
@@ -162,12 +174,12 @@ class TestEq36Kernel(TestCase):
         with self.assertRaises(EleanorError):
             kernel.get_molar_mass("H2O")
 
-        sentinel = object()
+        sentinel = np.float64(18.015)
         data1 = SimpleNamespace(molar_mass=mock.Mock(return_value=sentinel))
         kernel._setup = True
-        kernel._data1s = cast(list[Data1], [data1])
+        kernel._data1s = cast(list[tuple[Path, Data1]], [(Path("a.d1"), data1)])
 
-        self.assertIs(kernel.get_molar_mass("H2O"), sentinel)
+        self.assertEqual(kernel.get_molar_mass("H2O"), sentinel)
         data1.molar_mass.assert_called_once_with("H2O", None)
 
         data1.molar_mass.side_effect = KeyError("unknown")
@@ -181,13 +193,13 @@ class TestEq36Kernel(TestCase):
         (e.g. when a solid solution is queried without supplying mole_fractions).
         """
         fractions = mock.sentinel.fractions
-        sentinel = object()
+        sentinel = np.float64(18.015)
         data1 = SimpleNamespace(molar_mass=mock.Mock(return_value=sentinel))
         kernel = self._kernel()
         kernel._setup = True
-        kernel._data1s = cast(list[Data1], [data1])
+        kernel._data1s = cast(list[tuple[Path, Data1]], [(Path("a.d1"), data1)])
 
-        self.assertIs(kernel.get_molar_mass("SOLID1", fractions), sentinel)
+        self.assertEqual(kernel.get_molar_mass("SOLID1", fractions), sentinel)
         data1.molar_mass.assert_called_once_with("SOLID1", fractions)
 
         data1.molar_mass.side_effect = ValueError(
@@ -303,25 +315,18 @@ class TestEq36Kernel(TestCase):
         """
         kernel = self._kernel()
         kernel._data1s = cast(
-            list[Data1],
+            list[tuple[Path, Data1]],
             [
-                SimpleNamespace(filename="none", tp_curve=None),
-                SimpleNamespace(
-                    filename="outside",
-                    tp_curve=_DummyCurve(in_domain=False, pressure=10.0),
-                ),
-                SimpleNamespace(filename="wrong", tp_curve=_DummyCurve(in_domain=True, pressure=7.5)),
-                SimpleNamespace(
-                    filename="right",
-                    tp_curve=_DummyCurve(in_domain=True, pressure=10.0),
-                ),
+                (Path("outside"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=False, pressure=10.0))),
+                (Path("wrong"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=True, pressure=7.5))),
+                (Path("right"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=True, pressure=10.0))),
             ],
         )
         point = _make_point(self._settings(), temperature=25.0, pressure=10.0)
 
-        data1 = kernel.find_data1(point)
+        filepath, _ = kernel.find_data1(point)
 
-        self.assertEqual(data1.filename, "right")
+        self.assertEqual(filepath, Path("right"))
 
     def test_find_data1_raises_when_no_curve_matches_temperature_pressure(self) -> None:
         """
@@ -329,8 +334,8 @@ class TestEq36Kernel(TestCase):
         """
         kernel = self._kernel()
         kernel._data1s = cast(
-            list[Data1],
-            [SimpleNamespace(filename="wrong", tp_curve=_DummyCurve(in_domain=True, pressure=9.0))],
+            list[tuple[Path, Data1]],
+            [(Path("wrong"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=True, pressure=9.0)))],
         )
         point = _make_point(self._settings(), temperature=25.0, pressure=10.0)
 
@@ -342,16 +347,17 @@ class TestEq36Kernel(TestCase):
         Ensure find_data1 emits verbose warning for multiple matches and returns the first match.
         """
         kernel = self._kernel()
-        first = SimpleNamespace(filename="first", tp_curve=_DummyCurve(in_domain=True, pressure=10.0))
-        second = SimpleNamespace(filename="second", tp_curve=_DummyCurve(in_domain=True, pressure=10.0))
-        kernel._data1s = cast(list[Data1], [first, second])
+        first = (Path("first"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=True, pressure=10.0)))
+        second = (Path("second"), SimpleNamespace(tp_curve=_DummyCurve(in_domain=True, pressure=10.0)))
+        kernel._data1s = cast(list[tuple[Path, Data1]], [first, second])
         point = _make_point(self._settings(), temperature=25.0, pressure=10.0)
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            data1 = kernel.find_data1(point, verbose=True)
+            found = kernel.find_data1(point, verbose=True)
 
-        self.assertIs(data1, first)
+        self.assertEqual(found, first)
+        self.assertIs(found[1], first[1])
         self.assertEqual(len(caught), 1)
         self.assertIs(caught[0].category, EleanorKernelWarning)
         self.assertEqual(
@@ -366,12 +372,14 @@ class TestEq36Kernel(TestCase):
         kernel = self._kernel()
         settings = self._settings(with_eq6=False)
         point = _make_point(settings)
-        found_data1 = SimpleNamespace(filename=Path("/tmp/found/run.d1"))
+        found_data1 = SimpleNamespace()
         eq3_result = SimpleNamespace(stage="eq3")
 
         with (
             mock.patch.object(kernel, "resolve_kernel_settings", return_value=settings) as resolve,
-            mock.patch.object(kernel, "find_data1", return_value=found_data1) as find_data1,
+            mock.patch.object(
+                kernel, "find_data1", return_value=(Path("/tmp/found/run.d1"), found_data1)
+            ) as find_data1,
             mock.patch.object(kernel, "write_eq3_input", return_value="problem.3i") as write_eq3_input,
             mock.patch("eleanor.kernel.eq36.kernel.eq3") as eq3_mock,
             mock.patch(
@@ -381,7 +389,7 @@ class TestEq36Kernel(TestCase):
             mock.patch("eleanor.kernel.eq36.kernel.eq6") as eq6_mock,
             mock.patch("eleanor.kernel.eq36.kernel.read_pickup_lines") as read_pickup_lines,
             mock.patch("eleanor.kernel.eq36.kernel.Eq36Kernel.read_eq6_output") as read_eq6_output,
-            mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file") as from_file,
+            mock.patch("eleanor.kernel.eq36.kernel.read_data1") as read_data1,
         ):
             output = kernel.run(point, verbose=True)
 
@@ -394,7 +402,7 @@ class TestEq36Kernel(TestCase):
         eq6_mock.assert_not_called()
         read_pickup_lines.assert_not_called()
         read_eq6_output.assert_not_called()
-        from_file.assert_not_called()
+        read_data1.assert_not_called()
         self.assertEqual(output, [eq3_result])
         self.assertLessEqual(eq3_result.start_date, eq3_result.complete_date)
 
@@ -406,7 +414,7 @@ class TestEq36Kernel(TestCase):
         settings = self._settings(with_eq6=True)
         settings.data1_file = Path("/tmp").joinpath("configured", "run.d1")
         point = _make_point(settings)
-        loaded_data1 = SimpleNamespace(filename=Path("/tmp/configured/run.d1"))
+        loaded_data1 = SimpleNamespace()
         eq3_result = SimpleNamespace(stage="eq3")
         eq6_results = [SimpleNamespace(stage="eq6-a"), SimpleNamespace(stage="eq6-b")]
         pickup_lines = ["pickup-a\n", "pickup-b\n"]
@@ -414,7 +422,7 @@ class TestEq36Kernel(TestCase):
         with (
             mock.patch.object(kernel, "resolve_kernel_settings", return_value=settings) as resolve,
             mock.patch.object(kernel, "find_data1") as find_data1,
-            mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file", return_value=loaded_data1) as from_file,
+            mock.patch("eleanor.kernel.eq36.kernel.read_data1", return_value=loaded_data1) as read_data1,
             mock.patch.object(kernel, "write_eq3_input", return_value="problem.3i") as write_eq3_input,
             mock.patch("eleanor.kernel.eq36.kernel.eq3") as eq3_mock,
             mock.patch(
@@ -436,7 +444,7 @@ class TestEq36Kernel(TestCase):
 
         resolve.assert_called_once_with(point)
         find_data1.assert_not_called()
-        from_file.assert_called_once_with(Path("/tmp/configured/run.d1"))
+        read_data1.assert_called_once_with(Path("/tmp/configured/run.d1"))
         write_eq3_input.assert_called_once_with(point, loaded_data1, verbose=True)
         eq3_mock.assert_called_once_with(Path("/tmp/configured/run.d1"), "problem.3i", timeout=settings.timeout)
         read_eq3_output.assert_called_once_with()
@@ -566,7 +574,7 @@ class TestEq36Kernel(TestCase):
             _ = source.write_text("fresh")
             target = root / "target"
             target.mkdir()
-            found = SimpleNamespace(filename=source)
+            found = (source, SimpleNamespace())
 
             with (
                 mock.patch.object(kernel, "resolve_kernel_settings", return_value=settings) as resolve,
@@ -590,8 +598,8 @@ class TestEq36Kernel(TestCase):
         order.kernel = self._config()
         order.temperature = Parameter.load({"min": 1.0, "max": 2.0})
         order.pressure = Parameter.load({"min": 3.0, "max": 4.0})
-        rejected = SimpleNamespace(tp_curve=SimpleNamespace(set_domain=mock.Mock(return_value=False)))
-        accepted = SimpleNamespace(tp_curve=SimpleNamespace(set_domain=mock.Mock(return_value=True)))
+        rejected = SimpleNamespace(tp_curve=mock.sentinel.rejected_curve)
+        accepted = SimpleNamespace(tp_curve=mock.sentinel.accepted_curve)
 
         with (
             mock.patch(
@@ -603,31 +611,44 @@ class TestEq36Kernel(TestCase):
                 return_value=([], [Path("first.d1"), Path("second.d1")]),
             ) as find_files_mock,
             mock.patch(
-                "eleanor.kernel.eq36.kernel.Data1.from_file",
+                "eleanor.kernel.eq36.kernel.read_data1",
                 side_effect=[rejected, accepted],
             ),
+            mock.patch(
+                "eleanor.kernel.eq36.kernel.curve_intersects",
+                side_effect=[False, True],
+            ) as intersects_mock,
         ):
             kernel.setup(cast(Order, order), data1_dir=("."))
 
         wd_mock.assert_called_once_with(Path.cwd())
         self.assertEqual(kernel._data1_dir, Path.cwd())
         find_files_mock.assert_called_once_with(".d1")
-        rejected.tp_curve.set_domain.assert_called_once_with((1.0, 2.0), (3.0, 4.0))
-        accepted.tp_curve.set_domain.assert_called_once_with((1.0, 2.0), (3.0, 4.0))
+        self.assertEqual(
+            intersects_mock.call_args_list,
+            [
+                mock.call(rejected.tp_curve, (1.0, 2.0), (3.0, 4.0)),
+                mock.call(accepted.tp_curve, (1.0, 2.0), (3.0, 4.0)),
+            ],
+        )
         self.assertTrue(kernel._setup)
-        self.assertEqual(kernel._data1s, [accepted])
+        self.assertEqual(kernel._data1s, [(Path("second.d1").absolute(), accepted)])
 
     def test_setup_narrows_the_data1_search_to_a_normal_temperature_bounds(self) -> None:
         """A bounded normal temperature narrows the data1 search; an untruncated one does not."""
 
         def data1_covering(low: float, high: float) -> SimpleNamespace:
-            """A data1 stand-in whose curve accepts any overlapping temperature window."""
+            """A data1 stand-in whose curve spans the temperatures from `low` to `high`."""
+            return SimpleNamespace(tp_curve=SimpleNamespace(domain=(low, high)))
 
-            def set_domain(temperature_range, _pressure_range) -> bool:
-                temp_min, temp_max = temperature_range
-                return not (high < temp_min or temp_max < low)
-
-            return SimpleNamespace(tp_curve=SimpleNamespace(set_domain=mock.Mock(side_effect=set_domain)))
+        def intersects(
+            curve: SimpleNamespace,
+            temperature_range: tuple[float, float],
+            _pressure_range: tuple[float, float],
+        ) -> bool:
+            """Accept any curve that overlaps the temperature window."""
+            (low, high), (temp_min, temp_max) = curve.domain, temperature_range
+            return not (high < temp_min or temp_max < low)
 
         cases = [
             ({"mean": 25.0, "min": 20.0, "max": 30.0}, (20.0, 30.0), ["cold"]),
@@ -654,15 +675,24 @@ class TestEq36Kernel(TestCase):
                         return_value=([], [Path("cold.d1"), Path("hot.d1")]),
                     ),
                     mock.patch(
-                        "eleanor.kernel.eq36.kernel.Data1.from_file",
+                        "eleanor.kernel.eq36.kernel.read_data1",
                         side_effect=[found["cold"], found["hot"]],
                     ),
+                    mock.patch(
+                        "eleanor.kernel.eq36.kernel.curve_intersects",
+                        side_effect=intersects,
+                    ) as intersects_mock,
                 ):
                     kernel.setup(cast(Order, order), data1_dir=".")
 
-                for data1 in found.values():
-                    data1.tp_curve.set_domain.assert_called_once_with(expected_range, (3.0, 4.0))
-                self.assertEqual(kernel._data1s, [found[name] for name in expected_names])
+                self.assertEqual(
+                    intersects_mock.call_args_list,
+                    [mock.call(data1.tp_curve, expected_range, (3.0, 4.0)) for data1 in found.values()],
+                )
+                self.assertEqual(
+                    kernel._data1s,
+                    [(Path(f"{name}.d1").absolute(), found[name]) for name in expected_names],
+                )
 
     def test_setup_raises_when_order_is_none(self) -> None:
         """
@@ -682,7 +712,7 @@ class TestEq36Kernel(TestCase):
         order.kernel = KernelSettings()
         order.temperature = Parameter.load(100.0)
         order.pressure = Parameter.load(20.0)
-        rejected = SimpleNamespace(tp_curve=SimpleNamespace(set_domain=mock.Mock(return_value=False)))
+        rejected = SimpleNamespace(tp_curve=mock.sentinel.curve)
 
         with (
             mock.patch(
@@ -697,7 +727,8 @@ class TestEq36Kernel(TestCase):
                 "eleanor.kernel.eq36.kernel.os.path.realpath",
                 side_effect=lambda path: path,
             ),
-            mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file", return_value=rejected),
+            mock.patch("eleanor.kernel.eq36.kernel.read_data1", return_value=rejected),
+            mock.patch("eleanor.kernel.eq36.kernel.curve_intersects", return_value=False),
         ):
             with self.assertRaises(EleanorError):
                 kernel.validate_order(order)
@@ -716,7 +747,7 @@ class TestEq36Kernel(TestCase):
         order.kernel = self._config()
         order.temperature = Parameter.load(10.0)
         order.pressure = Parameter.load(30.0)
-        rejected = SimpleNamespace(tp_curve=SimpleNamespace(set_domain=mock.Mock(return_value=False)))
+        rejected = SimpleNamespace(tp_curve=mock.sentinel.curve)
 
         with (
             mock.patch(
@@ -727,7 +758,8 @@ class TestEq36Kernel(TestCase):
                 "eleanor.kernel.eq36.kernel.tool_room.find_files",
                 return_value=([], [Path("only.d1")]),
             ),
-            mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file", return_value=rejected),
+            mock.patch("eleanor.kernel.eq36.kernel.read_data1", return_value=rejected),
+            mock.patch("eleanor.kernel.eq36.kernel.curve_intersects", return_value=False),
         ):
             kernel.setup(order, data1_dir=".")
             with self.assertRaises(EleanorError):
@@ -749,7 +781,11 @@ class TestEq36Kernel(TestCase):
 
         kernel = self._kernel()
         kernel._setup = True
-        kernel._data1s = cast(list[Data1], [SimpleNamespace(name="d1")])
+        curves = [mock.sentinel.first_curve, mock.sentinel.second_curve]
+        kernel._data1s = cast(
+            list[tuple[Path, Data1]],
+            [(Path(f"{i}.d1"), SimpleNamespace(tp_curve=curve)) for i, curve in enumerate(curves)],
+        )
 
         point_builder = mock.create_autospec(PointBuilder, instance=True)
         point_builder.order = order
@@ -766,8 +802,8 @@ class TestEq36Kernel(TestCase):
         self.assertIs(out, point_builder)
         admitted = [call.args[0] for call in point_builder.add_constraint.call_args_list]
         self.assertEqual(admitted, ["TRANGE", "TPCURVE"])
-        trange_mock.assert_called_once_with(order.temperature, kernel._data1s)
-        tpcurve_mock.assert_called_once_with(order.temperature, order.pressure, kernel._data1s)
+        trange_mock.assert_called_once_with(order.temperature, curves)
+        tpcurve_mock.assert_called_once_with(order.temperature, order.pressure, curves)
 
     def test_write_eq3_input_requires_setup_before_writing(self) -> None:
         """
@@ -804,7 +840,7 @@ class TestEq36Kernel(TestCase):
         handle = _NamedStringIO("problem.3i")
 
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = None
+        data1.get_strict_basis_species.return_value = None
 
         with self.assertRaises(EleanorKernelError):
             kernel.write_eq3_input(point, data1=data1, file=handle)
@@ -829,7 +865,7 @@ class TestEq36Kernel(TestCase):
         handle = _NamedStringIO("problem.3i")
 
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = None
+        data1.get_strict_basis_species.return_value = None
 
         path = kernel.write_eq3_input(point, data1=data1, file=handle)
         output = handle.getvalue()
@@ -855,7 +891,7 @@ class TestEq36Kernel(TestCase):
         handle = _NamedStringIO("problem.3i")
 
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = None
+        data1.get_strict_basis_species.return_value = None
 
         kernel.write_eq3_input(point, data1=data1, file=handle)
         output = handle.getvalue()
@@ -878,7 +914,7 @@ class TestEq36Kernel(TestCase):
         )
         handle = _NamedStringIO("problem.3i")
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = None
+        data1.get_strict_basis_species.return_value = None
 
         with self.assertRaises(Exception):
             kernel.write_eq3_input(point, data1=data1, file=handle)
@@ -1193,12 +1229,11 @@ class TestEq36Kernel(TestCase):
             suppressions=[Suppression(name="Quartz", type=None, exceptions=[])],
         )
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = BasisSpecies(
+        data1.get_strict_basis_species.return_value = AqueousSpecies(
             name="Na+",
-            molar_mass=np.float64(22.98977),
+            molar_mass=22.98977,
             composition={"Na": 1},
             charge=1,
-            volume=None,
         )
 
         handle = _NamedStringIO("wrapped.3i")
@@ -1225,7 +1260,7 @@ class TestEq36Kernel(TestCase):
         settings.redox_species = "fO2"
         point = _make_point(settings, species=[Species(name="O2(g)", value=np.float64(-60.0))])
         data1 = mock.create_autospec(Data1, instance=True)
-        data1.get_basis_species.return_value = None
+        data1.get_strict_basis_species.return_value = None
         handle = _NamedStringIO("problem.3i")
 
         with mock.patch.object(Path, "open", return_value=handle) as open_mock:
@@ -1589,7 +1624,7 @@ class TestEq36Kernel(TestCase):
 
         with (
             mock.patch.object(kernel, "resolve_kernel_settings", return_value=settings),
-            mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file"),
+            mock.patch("eleanor.kernel.eq36.kernel.read_data1"),
             mock.patch.object(kernel, "write_eq3_input", return_value="problem.3i"),
             mock.patch("eleanor.kernel.eq36.kernel.eq3"),
             mock.patch(
@@ -1823,7 +1858,7 @@ class TestEq36KernelData1Paths(TestCase):
             kernel = self._kernel(box.d1s)
             settings = self._settings(with_eq6=True)
             point = _make_point(settings)
-            found = SimpleNamespace(filename=box.d1s / "sub" / "foo.d1")
+            found = (box.d1s / "sub" / "foo.d1", SimpleNamespace())
 
             with (
                 mock.patch.object(kernel, "find_data1", return_value=found),
@@ -1845,17 +1880,17 @@ class TestEq36KernelData1Paths(TestCase):
             settings = self._settings(with_eq6=False)
             settings.data1_file = Path("sub/foo.d1")
             point = _make_point(settings)
-            loaded = SimpleNamespace(filename=box.d1s / "sub" / "foo.d1")
+            loaded = SimpleNamespace()
 
             with (
                 mock.patch.object(kernel, "find_data1") as find_data1,
-                mock.patch("eleanor.kernel.eq36.kernel.Data1.from_file", return_value=loaded) as from_file,
+                mock.patch("eleanor.kernel.eq36.kernel.read_data1", return_value=loaded) as read_data1,
                 self._eq36_mocks(kernel, settings) as mocks,
             ):
                 _ = kernel.run(point)
 
             find_data1.assert_not_called()
-            from_file.assert_called_once_with(box.d1s / "sub" / "foo.d1")
+            read_data1.assert_called_once_with(box.d1s / "sub" / "foo.d1")
             mocks.eq3.assert_called_once_with(box.d1s / "sub" / "foo.d1", "problem.3i", timeout=settings.timeout)
             self.assertEqual(settings.data1_file, Path("sub/foo.d1"))
 
@@ -1868,7 +1903,7 @@ class TestEq36KernelData1Paths(TestCase):
             kernel = self._kernel(box.d1s)
             settings = self._settings(with_eq6=False)
             point = _make_point(settings)
-            found = SimpleNamespace(filename=box.outside / "far.d1")
+            found = (box.outside / "far.d1", SimpleNamespace())
 
             with (
                 mock.patch.object(kernel, "find_data1", return_value=found),
@@ -1889,7 +1924,7 @@ class TestEq36KernelData1Paths(TestCase):
             kernel = self._kernel(box.d1s)
             settings = self._settings()
             point = _make_point(settings)
-            found = SimpleNamespace(filename=box.outside / "far.d1")
+            found = (box.outside / "far.d1", SimpleNamespace())
 
             with (
                 mock.patch.object(kernel, "resolve_kernel_settings", return_value=settings),

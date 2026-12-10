@@ -59,7 +59,7 @@ postgres = "eleanor.output.factories:postgres_spec"
 postgres = "eleanor.output.postgres.cli.factories:postgres_commands_spec"
 
 [build-system]
-requires = ["hatchling", "hatch-vcs", "hatch-build-scripts", "meson", "ninja"]
+requires = ["hatchling", "hatch-vcs", "hatch-build-scripts"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
@@ -159,20 +159,6 @@ dev = [
     "types-pyyaml>=6.0.12.20260906",
     "types-tqdm>=4.66,<5",
 ]
-
-[[tool.hatch.build.targets.wheel.hooks.build-scripts.scripts]]
-commands = [
-  'meson setup --wipe build',
-]
-artifacts = []
-
-[[tool.hatch.build.targets.wheel.hooks.build-scripts.scripts]]
-out_dir = "eleanor/kernel/eq36/lib"
-work_dir = "build"
-commands = [
-  'meson compile',
-]
-artifacts = ["*.so", "*.dylib"]
 
 [tool.pyrefly]
 project-includes = ["eleanor"]

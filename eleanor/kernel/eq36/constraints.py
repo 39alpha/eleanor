@@ -1,11 +1,11 @@
 from dataclasses import dataclass
-from typing import cast, override
+from typing import override
 
 import numpy as np
+from eq36.polynomials import PiecewisePolynomial
 
 from eleanor.constraints.interface import AbstractConstraint
 from eleanor.exceptions import EleanorError
-from eleanor.kernel.eq36.data1 import Data1
 from eleanor.parameters import (
     ListParameter,
     NormalParameter,
@@ -23,22 +23,20 @@ class TemperatureRangeConstraint(AbstractConstraint):
     min_temp: np.float64
     max_temp: np.float64
 
-    def __init__(self, temperature: Parameter, data1s: list[Data1]) -> None:
+    def __init__(self, temperature: Parameter, curves: list[PiecewisePolynomial]) -> None:
         self.temperature = temperature
 
-        if len(data1s) == 0:
+        if len(curves) == 0:
             msg = "at least one data1 file must be provided"
             raise EleanorError(msg)
 
         self.min_temp = np.float64(np.inf)
         self.max_temp = np.float64(-np.inf)
 
-        for data1 in data1s:
-            if data1.tp_curve is not None:
-                self.min_temp = min(data1.tp_curve.temperature["min"], self.min_temp)
-                self.max_temp = max(data1.tp_curve.temperature["max"], self.max_temp)
-
-        self.min_temp, self.max_temp = min(self.min_temp, self.max_temp), max(self.min_temp, self.max_temp)
+        for curve in curves:
+            min_temp, max_temp = curve.domain
+            self.min_temp = min(np.float64(min_temp), self.min_temp)
+            self.max_temp = max(np.float64(max_temp), self.max_temp)
 
     @property
     @override
@@ -94,7 +92,7 @@ class TemperatureRangeConstraint(AbstractConstraint):
 class TPCurveConstraint(AbstractConstraint):
     temperature: Parameter
     pressure: Parameter
-    data1s: list[Data1]
+    curves: list[PiecewisePolynomial]
 
     @property
     @override
@@ -122,11 +120,9 @@ class TPCurveConstraint(AbstractConstraint):
 
         try:
             values: list[np.float64] = []
-            for data1 in self.data1s:
-                if data1.tp_curve is not None and data1.tp_curve.temperature_in_domain(temp):
-                    press = cast(np.float64 | None, data1.tp_curve(temp))
-                    if press is None:
-                        continue
+            for curve in self.curves:
+                if curve.in_domain(temp):
+                    press = curve(temp)
                     if refined.in_domain(refined.fix(press)):
                         values.append(press)
 
@@ -136,6 +132,3 @@ class TPCurveConstraint(AbstractConstraint):
         except EleanorError as e:
             msg = "cannot select a pressure consistent with the data1 files"
             raise EleanorError(msg) from e
-
-
-_ = AbstractConstraint.register(TPCurveConstraint)

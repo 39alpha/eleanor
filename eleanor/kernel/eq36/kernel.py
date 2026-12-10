@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TextIO, Unpack, cast, override
 
 import numpy as np
+from eq36.outputs import Data1, read_data1
 
 import eleanor.equilibrium_space as es
 import eleanor.util as tool_room
@@ -15,11 +16,10 @@ import eleanor.variable_space as vs
 from eleanor.constraints.point_builder import PointBuilder
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.eq36.constraints import TemperatureRangeConstraint, TPCurveConstraint
-from eleanor.kernel.eq36.data1 import Data1
 from eleanor.kernel.eq36.exec import eq3, eq6
 from eleanor.kernel.eq36.parsers import OutputParser3, OutputParser6
 from eleanor.kernel.eq36.settings import FILTER_OPERATIONS, IOPT_1, IOPT_4, Eq3Settings, Eq6Settings, Eq36Settings
-from eleanor.kernel.eq36.util import read_pickup_lines
+from eleanor.kernel.eq36.util import curve_intersects, read_pickup_lines
 from eleanor.kernel.exceptions import EleanorKernelError, EleanorKernelWarning
 from eleanor.kernel.interface import AbstractKernel
 from eleanor.order import Order
@@ -109,7 +109,7 @@ def _matches_query(query: CompiledQuery) -> Callable[[es.Point], bool]:
 
 class Eq36Kernel(AbstractKernel):
     _setup: bool
-    _data1s: list[Data1]
+    _data1s: list[tuple[Path, Data1]]
     _data1_dir: Path | None
 
     def __init__(self) -> None:
@@ -160,8 +160,8 @@ class Eq36Kernel(AbstractKernel):
         verbose = kwargs.get("verbose", False)
         settings = self.resolve_kernel_settings(vs_point)
         if settings.data1_file is None:
-            data1 = self.find_data1(vs_point, verbose=verbose)
-            settings.data1_file = self._relative_to_data1_dir(data1.filename, verbose=verbose)
+            filepath, _ = self.find_data1(vs_point, verbose=verbose)
+            settings.data1_file = self._relative_to_data1_dir(filepath, verbose=verbose)
 
         src = self._absolute_under_data1_dir(settings.data1_file)
 
@@ -181,7 +181,9 @@ class Eq36Kernel(AbstractKernel):
         if not self._setup or len(self._data1s) == 0:
             msg = "cannot get atomic masses until the kernel is setup"
             raise EleanorError(msg)
-        return self._data1s[0].elements.get(element)
+        _, data1 = self._data1s[0]
+        weight = data1.elements.get(element)
+        return np.float64(weight) if weight is not None else None
 
     @override
     def get_molar_mass(
@@ -192,8 +194,10 @@ class Eq36Kernel(AbstractKernel):
         if not self._setup or len(self._data1s) == 0:
             msg = "cannot get molar masses until the kernel is setup"
             raise EleanorError(msg)
+
+        _, data1 = self._data1s[0]
         try:
-            return self._data1s[0].molar_mass(species_name, mole_fractions)
+            return np.float64(data1.molar_mass(species_name, mole_fractions))
         except KeyError:
             return None
 
@@ -246,9 +250,10 @@ class Eq36Kernel(AbstractKernel):
         with tool_room.WorkingDirectory(data1_dir):
             _, data1_files, *_ = tool_room.find_files(".d1")
             for file in data1_files:
-                data1 = Data1.from_file(file.absolute())
-                if data1.tp_curve is not None and data1.tp_curve.set_domain(temp_range, press_range):
-                    self._data1s.append(data1)
+                filepath = file.absolute()
+                data1 = read_data1(filepath)
+                if curve_intersects(data1.tp_curve, temp_range, press_range):
+                    self._data1s.append((filepath, data1))
 
         self._setup = True
 
@@ -293,32 +298,33 @@ class Eq36Kernel(AbstractKernel):
             msg = "kernel is not setup; cannot constraint orders"
             raise EleanorKernelError(msg)
 
+        curves = [data1.tp_curve for _, data1 in self._data1s]
+
         point_builder.add_constraint(
             TemperatureRangeConstraint(
                 point_builder.order.temperature,
-                self._data1s,
-            ),
+                curves,
+            )
         )
 
         point_builder.add_constraint(
             TPCurveConstraint(
                 point_builder.order.temperature,
                 point_builder.order.pressure,
-                self._data1s,
-            ),
+                curves,
+            )
         )
 
         return point_builder
 
-    def find_data1(self, vs_point: vs.Point, verbose: bool = False) -> Data1:
+    def find_data1(self, vs_point: vs.Point, verbose: bool = False) -> tuple[Path, Data1]:
         temp: np.float64 = vs_point.temperature
         press: np.float64 = vs_point.pressure
 
-        d1s: list[Data1] = []
-        for data1 in self._data1s:
-            curve = data1.tp_curve
-            if curve is not None and curve.temperature_in_domain(temp) and curve(temp) == press:
-                d1s.append(data1)
+        d1s: list[tuple[Path, Data1]] = []
+        for filepath, data1 in self._data1s:
+            if data1.tp_curve.in_domain(temp) and data1.tp_curve(temp) == press:
+                d1s.append((filepath, data1))
 
         if len(d1s) == 0:
             msg = f"failed to find a data1 file with temperature {temp} and pressure {press}"
@@ -342,14 +348,15 @@ class Eq36Kernel(AbstractKernel):
         try:
             settings = self.resolve_kernel_settings(vs_point)
             if settings.data1_file is None:
-                data1 = self.find_data1(vs_point, verbose=verbose)
-                settings.data1_file = self._relative_to_data1_dir(data1.filename, verbose=verbose)
+                data1_filepath, data1 = self.find_data1(vs_point, verbose=verbose)
+                settings.data1_file = self._relative_to_data1_dir(data1_filepath, verbose=verbose)
             else:
-                data1 = Data1.from_file(self._absolute_under_data1_dir(settings.data1_file))
+                data1_filepath = self._absolute_under_data1_dir(settings.data1_file)
+                data1 = read_data1(data1_filepath)
 
             start_date = datetime.now()
             eq3_input_path = self.write_eq3_input(vs_point, data1, verbose=verbose)
-            _ = eq3(data1.filename, eq3_input_path, timeout=settings.timeout)
+            _ = eq3(data1_filepath, eq3_input_path, timeout=settings.timeout)
             eq3_results = self.read_eq3_output()
             complete_date = datetime.now()
             eq3_results.start_date, eq3_results.complete_date = start_date, complete_date
@@ -360,7 +367,7 @@ class Eq36Kernel(AbstractKernel):
                 start_date = datetime.now()
                 pickup_lines = read_pickup_lines()
                 eq6_input_path = self.write_eq6_input(vs_point, pickup_lines=pickup_lines, verbose=verbose)
-                _ = eq6(data1.filename, eq6_input_path, timeout=settings.timeout)
+                _ = eq6(data1_filepath, eq6_input_path, timeout=settings.timeout)
                 eq6_results = self.read_eq6_output(track_path=settings.track_path)
                 complete_date = datetime.now()
                 for point in eq6_results:
@@ -463,7 +470,7 @@ class Eq36Kernel(AbstractKernel):
         for element in vs_point.elements:
             value = NumberFormat.SCIENTIFIC.fmt(10**element.log_molality, precision=5)
 
-            basis_species = data1.get_basis_species(element.name)
+            basis_species = data1.get_strict_basis_species(element.name)
             if basis_species is None:
                 msg = f"no basis species found for {element.name}"
                 raise Exception(msg)

@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 
 import numpy as np
+from eq36.polynomials import FloatRange, PiecewisePolynomial
+from numpy.polynomial.polynomial import Polynomial
 
 from eleanor.kernel.eq36.codes import RunCode
 from eleanor.kernel.exceptions import EleanorKernelError
@@ -64,3 +66,18 @@ def read_pickup_lines(file: StrPath | io.TextIOWrapper | None = None) -> list[st
     except FileNotFoundError as e:
         msg = "failed to open pickup file"
         raise EleanorKernelError(msg, code=RunCode.FILE_ERROR_3P) from e
+
+
+def curve_intersects(curve: PiecewisePolynomial, temp_range: FloatRange, press_range: FloatRange) -> bool:
+    for piece in curve.pieces:
+        low, high = max(piece.domain[0], temp_range[0]), min(piece.domain[1], temp_range[1])
+        if low > high:
+            continue
+
+        critical = [
+            u for t in Polynomial(piece.coeffs).deriv().roots() if np.isreal(t) and low <= (u := float(t.real)) <= high
+        ]
+        values = [piece(x) for x in (low, high, *critical)]
+        if min(values) <= press_range[1] and max(values) >= press_range[0]:
+            return True
+    return False

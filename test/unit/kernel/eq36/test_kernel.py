@@ -1,7 +1,5 @@
-from eq36.inputs.common import DataFileCurve
 import contextlib
 import functools
-import io
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,8 +10,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from eq36.commands import Eq3Error, Eq36TimeoutError, RunCode
-from eq36.inputs import InputFormat
-from eq36.inputs.common import BasisSwitch, ComponentFraction, Suppress
+from eq36.inputs.common import BasisSwitch, ComponentFraction, DataFileCurve, Suppress
 from eq36.inputs.enums import (
     ActivityModel,
     BackupFile,
@@ -37,14 +34,14 @@ from eq36.inputs.enums import (
     Toggle,
     ValueConstraint,
 )
-from eq36.inputs.eq3 import BalanceOn, BasisConstraint, Couple, Eh, Eq3Problem, LogFO2, Pe, Valued
+from eq36.inputs.eq3 import BalanceOn, BasisConstraint, Couple, Eh, Eq3Problem, LogFO2, O2Line, Pe, Valued
 from eq36.inputs.eq6 import (
     AqueousSpeciesReactant,
     ConstantTemperature,
-    FluidMixingTemperature,
     ElementAmount,
     Eq6Problem,
     FixedFugacity,
+    FluidMixingTemperature,
     Intervals,
     PureMineral,
     Reactant,
@@ -63,9 +60,10 @@ from eq36.inputs.eq6 import (
 from eq36.inputs.eq6 import (
     SpecialReactant as Eq6SpecialReactant,
 )
-from eq36.outputs import Data1, ReportedError, parse_eq3, parse_eq6
+from eq36.outputs import Data1, ParserError, ReportedError, parse_eq3, parse_eq6
 from eq36.outputs.data1 import AqueousSpecies
-from eq36.outputs.pickup import RawBottomHalf
+from eq36.outputs.models import Eq3Step, Eq6Step, Output, Problem
+from eq36.runners import Eq3Output, Eq6Output
 from msgspec.structs import replace
 from pytest_mock import MockerFixture
 
@@ -79,6 +77,9 @@ from eleanor.kernel.eq36.kernel import (
     Eq36Kernel,
     _matches_query,
     _require_float,
+    convert_eq3_output,
+    convert_eq6_output,
+    convert_output,
     convert_step,
 )
 from eleanor.kernel.eq36.settings import (
@@ -142,8 +143,6 @@ from eleanor.variable_space import (
 
 FIXTURES = Path(__file__).resolve().parents[3] / "data" / "eq36_parsers"
 
-PICKUP = RawBottomHalf(format=InputFormat.MENU, text="* Start of the bottom half of the input file\n")
-
 
 def _settings(with_eq6: bool = True) -> Eq36Settings:
     return Eq36Settings(
@@ -205,14 +204,6 @@ class _DummyCurve:
         return self._pressure
 
 
-class _NamedStringIO(io.StringIO):
-    name: str
-
-    def __init__(self, name: str) -> None:
-        super().__init__()
-        self.name = name
-
-
 @pytest.fixture
 def kernel() -> Eq36Kernel:
     return Eq36Kernel()
@@ -231,28 +222,6 @@ def data1(mocker: MockerFixture) -> Data1:
     data1.get_strict_basis_species.return_value = None
     data1.aqueous_species = {}
     return data1
-
-
-@pytest.fixture
-def dump_eq3(mocker: MockerFixture) -> mock.MagicMock:
-    return mocker.patch("eleanor.kernel.eq36.kernel.dump_eq3")
-
-
-@pytest.fixture
-def dump_eq6(mocker: MockerFixture) -> mock.MagicMock:
-    return mocker.patch("eleanor.kernel.eq36.kernel.dump_eq6")
-
-
-def _eq3_problem(dump: mock.MagicMock) -> Eq3Problem:
-    dump.assert_called_once()
-    (problem,) = dump.call_args.args[0].problems
-    return problem
-
-
-def _eq6_problem(dump: mock.MagicMock) -> Eq6Problem:
-    dump.assert_called_once()
-    (problem,) = dump.call_args.args[0].problems
-    return problem
 
 
 # -- basics -------------------------------------------------------------------
@@ -418,7 +387,7 @@ def test_find_data1_multiple_matches_verbose_warns_and_returns_first(kernel: Eq3
 # -- run ----------------------------------------------------------------------
 
 
-def test_run_eq3_only_finds_data1_and_sets_eq3_timestamps(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
+def test_run_eq3_only_finds_data1_and_stamps_the_eq3_point(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
     settings = _settings(with_eq6=False)
     point = _make_point(settings)
     found_data1 = SimpleNamespace()
@@ -426,65 +395,61 @@ def test_run_eq3_only_finds_data1_and_sets_eq3_timestamps(kernel: Eq36Kernel, mo
 
     resolve = mocker.patch.object(kernel, "resolve_kernel_settings", return_value=settings)
     find_data1 = mocker.patch.object(kernel, "find_data1", return_value=(Path("/tmp/found/run.d1"), found_data1))
-    write_eq3_input = mocker.patch.object(kernel, "write_eq3_input", return_value="problem.3i")
-    eq3nr = mocker.patch("eleanor.kernel.eq36.kernel.eq3nr")
-    read_eq3_output = mocker.patch.object(Eq36Kernel, "read_eq3_output", return_value=eq3_result)
-    eq6 = mocker.patch("eleanor.kernel.eq36.kernel.eq6")
-    read_pickup_lines = mocker.patch("eleanor.kernel.eq36.kernel.read_pickup_lines")
-    read_eq6_output = mocker.patch.object(Eq36Kernel, "read_eq6_output")
     read_data1 = mocker.patch("eleanor.kernel.eq36.kernel.read_data1")
+    build_eq3_problem = mocker.patch.object(kernel, "build_eq3_problem", return_value=mock.sentinel.eq3_problem)
+    build_eq6_problem = mocker.patch.object(kernel, "build_eq6_problem")
+    chain = mocker.patch("eleanor.kernel.eq36.kernel.chain", return_value=[mock.sentinel.eq3_output])
+    convert_output = mocker.patch("eleanor.kernel.eq36.kernel.convert_output", return_value=[eq3_result])
 
     output = kernel.run(point, verbose=True)
 
     resolve.assert_called_once_with(point)
     find_data1.assert_called_once_with(point, verbose=True)
-    assert settings.data1_file == Path("/tmp/found/run.d1")
-    write_eq3_input.assert_called_once_with(point, found_data1, verbose=True)
-    eq3nr.assert_called_once_with(Path("/tmp/found/run.d1"), "problem.3i", timeout=settings.timeout)
-    read_eq3_output.assert_called_once_with("problem.3o")
-    eq6.assert_not_called()
-    read_pickup_lines.assert_not_called()
-    read_eq6_output.assert_not_called()
     read_data1.assert_not_called()
+    assert settings.data1_file == Path("/tmp/found/run.d1")
+    build_eq3_problem.assert_called_once_with(point, found_data1)
+    build_eq6_problem.assert_not_called()
+    chain.assert_called_once_with(Path("/tmp/found/run.d1"), mock.sentinel.eq3_problem, timeout=settings.timeout)
+    convert_output.assert_called_once_with([mock.sentinel.eq3_output], track_path=settings.track_path)
     assert output == [eq3_result]
     assert eq3_result.start_date <= eq3_result.complete_date
 
 
-def test_run_eq3_eq6_uses_preconfigured_data1_and_stamps_eq6_points(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
+def test_run_eq3_eq6_uses_preconfigured_data1_and_stamps_every_point(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
     settings = _settings(with_eq6=True)
     settings.data1_file = Path("/tmp/configured/run.d1")
+    settings.track_path = True
     point = _make_point(settings)
     loaded_data1 = SimpleNamespace()
-    eq3_result = SimpleNamespace(stage="eq3")
-    eq6_results = [SimpleNamespace(stage="eq6-a"), SimpleNamespace(stage="eq6-b")]
+    outputs = [mock.sentinel.eq3_output, mock.sentinel.eq6_output]
+    results = [SimpleNamespace(stage="eq3"), SimpleNamespace(stage="eq6-a"), SimpleNamespace(stage="eq6-b")]
 
     resolve = mocker.patch.object(kernel, "resolve_kernel_settings", return_value=settings)
     find_data1 = mocker.patch.object(kernel, "find_data1")
     read_data1 = mocker.patch("eleanor.kernel.eq36.kernel.read_data1", return_value=loaded_data1)
-    write_eq3_input = mocker.patch.object(kernel, "write_eq3_input", return_value="problem.3i")
-    eq3nr = mocker.patch("eleanor.kernel.eq36.kernel.eq3nr")
-    read_eq3_output = mocker.patch.object(Eq36Kernel, "read_eq3_output", return_value=eq3_result)
-    read_pickup_lines = mocker.patch("eleanor.kernel.eq36.kernel.read_pickup_lines", return_value=PICKUP)
-    write_eq6_input = mocker.patch.object(kernel, "write_eq6_input", return_value="problem.6i")
-    eq6 = mocker.patch("eleanor.kernel.eq36.kernel.eq6")
-    read_eq6_output = mocker.patch.object(Eq36Kernel, "read_eq6_output", return_value=eq6_results)
+    build_eq3_problem = mocker.patch.object(kernel, "build_eq3_problem", return_value=mock.sentinel.eq3_problem)
+    build_eq6_problem = mocker.patch.object(kernel, "build_eq6_problem", return_value=mock.sentinel.eq6_problem)
+    chain = mocker.patch("eleanor.kernel.eq36.kernel.chain", return_value=outputs)
+    convert_output = mocker.patch("eleanor.kernel.eq36.kernel.convert_output", return_value=results)
 
     output = kernel.run(point, verbose=True)
 
     resolve.assert_called_once_with(point)
     find_data1.assert_not_called()
     read_data1.assert_called_once_with(Path("/tmp/configured/run.d1"))
-    write_eq3_input.assert_called_once_with(point, loaded_data1, verbose=True)
-    eq3nr.assert_called_once_with(Path("/tmp/configured/run.d1"), "problem.3i", timeout=settings.timeout)
-    read_eq3_output.assert_called_once_with("problem.3o")
-    read_pickup_lines.assert_called_once_with()
-    write_eq6_input.assert_called_once_with(point, pickup=PICKUP, verbose=True)
-    eq6.assert_called_once_with(Path("/tmp/configured/run.d1"), "problem.6i", timeout=settings.timeout)
-    read_eq6_output.assert_called_once_with("problem.6o", track_path=settings.track_path)
-    assert output == [eq3_result, *eq6_results]
-    assert eq3_result.start_date <= eq3_result.complete_date
-    for result in eq6_results:
-        assert result.start_date <= result.complete_date
+    build_eq3_problem.assert_called_once_with(point, loaded_data1)
+    build_eq6_problem.assert_called_once_with(point)
+    chain.assert_called_once_with(
+        Path("/tmp/configured/run.d1"),
+        mock.sentinel.eq3_problem,
+        mock.sentinel.eq6_problem,
+        timeout=settings.timeout,
+    )
+    convert_output.assert_called_once_with(outputs, track_path=True)
+    assert output == results
+    start, complete = results[0].start_date, results[0].complete_date
+    assert start <= complete
+    assert all(r.start_date == start and r.complete_date == complete for r in results)
 
 
 def test_run_reraises_eleanor_exception_without_wrapping(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
@@ -499,14 +464,15 @@ def test_run_reraises_eleanor_exception_without_wrapping(kernel: Eq36Kernel, moc
 
 
 @pytest.mark.parametrize(
-    ("stage", "error", "code"),
+    ("error", "code"),
     [
-        ("eq3nr", Eq3Error("eq3nr - bad input"), 30),
-        ("eq6", Eq36TimeoutError("eq6 timed out", cmd="eq6", timeout=1.0), 90),
+        (Eq3Error("eq3nr - bad input"), 30),
+        (Eq36TimeoutError("eq6 timed out", cmd="eq6", timeout=1.0), 90),
+        (ParserError("failed to open output file", "missing.3o"), 91),
     ],
 )
-def test_run_converts_eq36_errors_to_kernel_errors_with_their_codes(
-    kernel: Eq36Kernel, mocker: MockerFixture, stage: str, error: Exception, code: int
+def test_run_converts_eq36_and_parser_errors_to_kernel_errors_with_their_codes(
+    kernel: Eq36Kernel, mocker: MockerFixture, error: Exception, code: int
 ) -> None:
     settings = _settings(with_eq6=True)
     settings.data1_file = Path("/tmp/configured/run.d1")
@@ -514,13 +480,9 @@ def test_run_converts_eq36_errors_to_kernel_errors_with_their_codes(
 
     _ = mocker.patch.object(kernel, "resolve_kernel_settings", return_value=settings)
     _ = mocker.patch("eleanor.kernel.eq36.kernel.read_data1")
-    _ = mocker.patch.object(kernel, "write_eq3_input", return_value="problem.3i")
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.eq3nr")
-    _ = mocker.patch.object(Eq36Kernel, "read_eq3_output", return_value=SimpleNamespace(stage="eq3"))
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.read_pickup_lines", return_value=PICKUP)
-    _ = mocker.patch.object(kernel, "write_eq6_input", return_value="problem.6i")
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.eq6")
-    _ = mocker.patch(f"eleanor.kernel.eq36.kernel.{stage}", side_effect=error)
+    _ = mocker.patch.object(kernel, "build_eq3_problem")
+    _ = mocker.patch.object(kernel, "build_eq6_problem")
+    _ = mocker.patch("eleanor.kernel.eq36.kernel.chain", side_effect=error)
 
     with pytest.raises(EleanorKernelError) as excinfo:
         _ = kernel.run(point)
@@ -745,32 +707,40 @@ def test_constrain_adds_temperature_and_tp_constraints_in_order(
     tpcurve.assert_called_once_with(order.temperature, order.pressure, curves)
 
 
-# -- write_eq3_input ----------------------------------------------------------
+# -- build_eq3_problem ---------------------------------------------------------
 
 
-def test_write_eq3_input_requires_setup_before_writing(kernel: Eq36Kernel, data1: Data1) -> None:
+def test_build_eq3_problem_requires_setup_before_writing(kernel: Eq36Kernel, data1: Data1) -> None:
     point = _make_point(_settings())
 
     with pytest.raises(EleanorKernelError):
-        _ = kernel.write_eq3_input(point, data1=data1)
+        _ = kernel.build_eq3_problem(point, data1)
 
 
-def test_write_eq3_input_rejects_unconstrained_redox_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+def test_build_eq3_problem_rejects_unconstrained_redox_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.redox_species = "pe"
     point = _make_point(settings, species=[Species(name="H+", value=np.float64(-7.0))])
 
     with pytest.raises(EleanorKernelError, match="is unconstrained"):
-        _ = setup_kernel.write_eq3_input(point, data1=data1)
+        _ = setup_kernel.build_eq3_problem(point, data1)
 
 
-def test_write_eq3_input_fo2_redox_requires_an_o2_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+def test_build_eq3_problem_fo2_redox_requires_an_o2_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.redox_species = "fO2"
     point = _make_point(settings, species=[Species(name="fO2", value=np.float64(-60.0))])
 
     with pytest.raises(EleanorKernelError, match="cannot find redox species"):
-        _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+        _ = setup_kernel.build_eq3_problem(point, data1)
+
+
+def test_build_eq3_problem_does_not_require_a_species_for_the_o2_line(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+    settings = _settings()
+    settings.redox_species = "O2 line"
+    point = _make_point(settings)
+
+    assert setup_kernel.build_eq3_problem(point, data1).redox == O2Line()
 
 
 @pytest.mark.parametrize(
@@ -783,10 +753,9 @@ def test_write_eq3_input_fo2_redox_requires_an_o2_species(setup_kernel: Eq36Kern
         ("Fe+3", Species(name="Fe+3", value=np.float64(-5.0)), Couple(species="Fe+3")),
     ],
 )
-def test_write_eq3_input_maps_the_redox_constraint(
+def test_build_eq3_problem_maps_the_redox_constraint(
     setup_kernel: Eq36Kernel,
     data1: Data1,
-    dump_eq3: mock.MagicMock,
     redox_species: str,
     species: Species,
     expected: object,
@@ -795,14 +764,12 @@ def test_write_eq3_input_maps_the_redox_constraint(
     settings.redox_species = redox_species
     point = _make_point(settings, species=[species])
 
-    _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+    problem = setup_kernel.build_eq3_problem(point, data1)
 
-    assert _eq3_problem(dump_eq3).redox == expected
+    assert problem.redox == expected
 
 
-def test_write_eq3_input_maps_the_problem_conditions(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
+def test_build_eq3_problem_maps_the_problem_conditions(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.charge_balance = "Na+"
     point = _make_point(
@@ -816,13 +783,8 @@ def test_write_eq3_input_maps_the_problem_conditions(
             Suppression(name=None, type="minerals", exceptions=[]),
         ],
     )
-    handle = _NamedStringIO("problem.3i")
+    problem = setup_kernel.build_eq3_problem(point, data1)
 
-    path = setup_kernel.write_eq3_input(point, data1=data1, file=handle)
-
-    problem = _eq3_problem(dump_eq3)
-    assert path == "problem.3i"
-    assert dump_eq3.call_args.args[1] is handle
     assert problem.title == "problem.3i"
     assert problem.temperature == 150.0
     assert problem.pressure == DataFileCurve()
@@ -834,17 +796,14 @@ def test_write_eq3_input_maps_the_problem_conditions(
     )
 
 
-def test_write_eq3_input_constrains_element_basis_species_by_molality(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
+def test_build_eq3_problem_constrains_element_basis_species_by_molality(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
     data1.get_strict_basis_species.return_value = AqueousSpecies(
         name="Na+", molar_mass=22.98977, composition={"Na": 1}, charge=1
     )
 
-    _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+    problem = setup_kernel.build_eq3_problem(point, data1)
 
-    problem = _eq3_problem(dump_eq3)
     data1.get_strict_basis_species.assert_called_once_with("Na")
     assert problem.special_basis_switches == ()
     (constraint,) = problem.basis_species
@@ -852,9 +811,7 @@ def test_write_eq3_input_constrains_element_basis_species_by_molality(
     assert constraint.constraint == Valued(kind=ValueConstraint.MOLALITY, value=pytest.approx(1e-3))
 
 
-def test_write_eq3_input_applies_the_basis_map(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
+def test_build_eq3_problem_applies_the_basis_map(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.basis_map = {"Na+": "NaOH(aq)"}
     point = _make_point(settings, species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
@@ -867,21 +824,20 @@ def test_write_eq3_input_applies_the_basis_map(
         )
     }
 
-    _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+    problem = setup_kernel.build_eq3_problem(point, data1)
 
-    problem = _eq3_problem(dump_eq3)
     assert problem.special_basis_switches == (BasisSwitch(original="Na+", replacement="NaOH(aq)"),)
     assert [c.species for c in problem.basis_species] == ["NaOH(aq)"]
 
 
-def test_write_eq3_input_raises_when_element_has_no_basis_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+def test_build_eq3_problem_raises_when_element_has_no_basis_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
 
     with pytest.raises(Exception, match="no basis species found for Na"):
-        _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+        _ = setup_kernel.build_eq3_problem(point, data1)
 
 
-def test_write_eq3_input_raises_when_the_switched_basis_species_is_missing(
+def test_build_eq3_problem_raises_when_the_switched_basis_species_is_missing(
     setup_kernel: Eq36Kernel, data1: Data1
 ) -> None:
     settings = _settings()
@@ -892,28 +848,24 @@ def test_write_eq3_input_raises_when_the_switched_basis_species_is_missing(
     )
 
     with pytest.raises(Exception, match="cannot find aqueous species 'NaOH\\(aq\\)'"):
-        _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+        _ = setup_kernel.build_eq3_problem(point, data1)
 
 
-def test_write_eq3_input_maps_the_activity_model(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
+def test_build_eq3_problem_maps_the_activity_model(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.model = IOPG_1.PITZER
     settings.eq3_config.iopg_2 = IOPG_2.MESMER_PH
     point = _make_point(settings, species=_o2())
 
-    _ = setup_kernel.write_eq3_input(point, data1=data1, file=_NamedStringIO("problem.3i"))
+    problem = setup_kernel.build_eq3_problem(point, data1)
 
-    activity = _eq3_problem(dump_eq3).activity_options
+    activity = problem.activity_options
     assert activity.model == ActivityModel.PITZER
     assert activity.ph_scale == PhScale.MESMER
 
 
-def _write_eq3_problem(kernel: Eq36Kernel, data1: Data1, dump: mock.MagicMock, settings: Eq36Settings) -> Eq3Problem:
-    dump.reset_mock()
-    _ = kernel.write_eq3_input(_make_point(settings, species=_o2()), data1=data1, file=_NamedStringIO("problem.3i"))
-    return _eq3_problem(dump)
+def _build_eq3_problem(kernel: Eq36Kernel, data1: Data1, settings: Eq36Settings) -> Eq3Problem:
+    return kernel.build_eq3_problem(_make_point(settings, species=_o2()), data1)
 
 
 @pytest.mark.parametrize(
@@ -924,29 +876,26 @@ def _write_eq3_problem(kernel: Eq36Kernel, data1: Data1, dump: mock.MagicMock, s
         ("iopt_19", IOPT_19.SIXI_FLUID_1_AS_FLUID_MIX, "advanced_pickup", Eq3AdvancedPickup.FLUID_MIXING),
     ],
 )
-def test_write_eq3_input_maps_each_model_option(
+def test_build_eq3_problem_maps_each_model_option(
     setup_kernel: Eq36Kernel,
     data1: Data1,
-    dump_eq3: mock.MagicMock,
     attr: str,
     value: object,
     field: str,
     expected: object,
 ) -> None:
     """Changing one option changes exactly the matching pyeq36 field."""
-    baseline = _write_eq3_problem(setup_kernel, data1, dump_eq3, _settings()).model_options
+    baseline = _build_eq3_problem(setup_kernel, data1, _settings()).model_options
     settings = _settings()
     setattr(settings.eq3_config, attr, value)
 
-    options = _write_eq3_problem(setup_kernel, data1, dump_eq3, settings).model_options
+    options = _build_eq3_problem(setup_kernel, data1, settings).model_options
 
     assert options == replace(baseline, **{field: expected})
 
 
-def test_write_eq3_input_default_model_options(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
-    options = _write_eq3_problem(setup_kernel, data1, dump_eq3, _settings()).model_options
+def test_build_eq3_problem_default_model_options(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+    options = _build_eq3_problem(setup_kernel, data1, _settings()).model_options
 
     assert options.solid_solutions == SolidSolutions.IGNORE
     assert options.auto_basis_switching == Toggle.OFF
@@ -971,98 +920,55 @@ PRINT_OPTION_CASES = [
     ("attr", "value", "field", "expected"),
     [*PRINT_OPTION_CASES, ("iopr_8", IOPR_8.PRINT_FUGACITIES, "fugacities", True)],
 )
-def test_write_eq3_input_maps_each_print_option(
+def test_build_eq3_problem_maps_each_print_option(
     setup_kernel: Eq36Kernel,
     data1: Data1,
-    dump_eq3: mock.MagicMock,
     attr: str,
     value: object,
     field: str,
     expected: object,
 ) -> None:
     """Changing one option changes exactly the matching pyeq36 field."""
-    baseline = _write_eq3_problem(setup_kernel, data1, dump_eq3, _settings()).print_options
+    baseline = _build_eq3_problem(setup_kernel, data1, _settings()).print_options
     settings = _settings()
     setattr(settings.eq3_config, attr, value)
 
-    options = _write_eq3_problem(setup_kernel, data1, dump_eq3, settings).print_options
+    options = _build_eq3_problem(setup_kernel, data1, settings).print_options
 
     assert options == replace(baseline, **{field: expected})
 
 
-def test_write_eq3_input_does_not_print_fugacities_by_default(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock
-) -> None:
-    assert not _write_eq3_problem(setup_kernel, data1, dump_eq3, _settings()).print_options.fugacities
+def test_build_eq3_problem_does_not_print_fugacities_by_default(setup_kernel: Eq36Kernel, data1: Data1) -> None:
+    assert not _build_eq3_problem(setup_kernel, data1, _settings()).print_options.fugacities
 
 
-def test_write_eq3_input_string_path_opens_the_file(
-    setup_kernel: Eq36Kernel, data1: Data1, dump_eq3: mock.MagicMock, mocker: MockerFixture
-) -> None:
-    handle = _NamedStringIO("wrapped.3i")
-    open_mock = mocker.patch.object(Path, "open", return_value=contextlib.nullcontext(handle))
-
-    path = setup_kernel.write_eq3_input(_make_point(_settings(), species=_o2()), data1=data1, file="wrapped.3i")
-
-    open_mock.assert_called_once_with("w")
-    assert path == "wrapped.3i"
-    assert dump_eq3.call_args.args[1] is handle
+# -- build_eq6_problem ---------------------------------------------------------
 
 
-@pytest.mark.usefixtures("dump_eq3")
-def test_write_eq3_input_none_file_defaults_to_problem_3i(
-    setup_kernel: Eq36Kernel, data1: Data1, mocker: MockerFixture
-) -> None:
-    handle = _NamedStringIO("problem.3i")
-    open_mock = mocker.patch.object(Path, "open", return_value=contextlib.nullcontext(handle))
-
-    path = setup_kernel.write_eq3_input(_make_point(_settings(), species=_o2()), data1=data1, file=None)
-
-    open_mock.assert_called_once_with("w")
-    assert path == "problem.3i"
-
-
-def test_write_eq3_input_renders_a_menu_input_file(setup_kernel: Eq36Kernel, data1: Data1) -> None:
-    point = _make_point(_settings(), species=[*_o2(), Species(name="H+", value=np.float64(-7.0))])
-    handle = _NamedStringIO("problem.3i")
-
-    _ = setup_kernel.write_eq3_input(point, data1=data1, file=handle)
-
-    output = handle.getvalue()
-    assert output.startswith("|---")
-    assert "| Title" in output
-    assert "H+" in output
-
-
-# -- write_eq6_input ----------------------------------------------------------
-
-
-def test_write_eq6_input_requires_eq6_config(kernel: Eq36Kernel) -> None:
+def test_build_eq6_problem_requires_eq6_config(kernel: Eq36Kernel) -> None:
     point = _make_point(_settings(with_eq6=False))
 
     with pytest.raises(ValueError, match="no eq6_config provided"):
-        _ = kernel.write_eq6_input(point, pickup=PICKUP)
+        _ = kernel.build_eq6_problem(point)
 
 
-def test_write_eq6_input_rejects_unconstrained_redox_species(kernel: Eq36Kernel) -> None:
+def test_build_eq6_problem_rejects_unconstrained_redox_species(kernel: Eq36Kernel) -> None:
     settings = _settings()
     settings.redox_species = "pe"
     point = _make_point(settings, species=[Species(name="H+", value=np.float64(-7.0))])
 
     with pytest.raises(EleanorKernelError, match="is unconstrained"):
-        _ = kernel.write_eq6_input(point, pickup=PICKUP)
+        _ = kernel.build_eq6_problem(point)
 
 
-def test_write_eq6_input_does_not_require_a_species_for_the_o2_line(
-    kernel: Eq36Kernel, dump_eq6: mock.MagicMock
-) -> None:
+def test_build_eq6_problem_does_not_require_a_species_for_the_o2_line(kernel: Eq36Kernel) -> None:
     settings = _settings()
     settings.redox_species = "O2 line"
     point = _make_point(settings)
 
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+    problem = kernel.build_eq6_problem(point)
 
-    dump_eq6.assert_called_once()
+    assert isinstance(problem, Eq6Problem)
 
 
 @pytest.mark.parametrize(
@@ -1077,14 +983,14 @@ def test_write_eq6_input_does_not_require_a_species_for_the_o2_line(
         "fixed_gas_reactants",
     ],
 )
-def test_write_eq6_input_surfaces_attribute_errors_for_invalid_reactants(kernel: Eq36Kernel, reactants: str) -> None:
+def test_build_eq6_problem_surfaces_attribute_errors_for_invalid_reactants(kernel: Eq36Kernel, reactants: str) -> None:
     point = _make_point(_settings(), species=_o2(), **{reactants: [object()]})  # pyright: ignore[reportArgumentType]
 
     with pytest.raises(AttributeError):
-        _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+        _ = kernel.build_eq6_problem(point)
 
 
-def test_write_eq6_input_maps_every_reactant_kind(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
+def test_build_eq6_problem_maps_every_reactant_kind(kernel: Eq36Kernel) -> None:
     point = _make_point(
         _settings(),
         species=_o2(),
@@ -1118,9 +1024,9 @@ def test_write_eq6_input_maps_every_reactant_kind(kernel: Eq36Kernel, dump_eq6: 
         gas_reactants=[GasReactant(name="CO2(g)", log_moles=np.float64(-4.0), titration_rate=np.float64(6.0))],
     )
 
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+    problem = kernel.build_eq6_problem(point)
 
-    assert _eq6_problem(dump_eq6).reactants == (
+    assert problem.reactants == (
         Reactant(name="Calcite", kind=PureMineral(), moles_remaining=1.0, forward_rate=Relative(rate=1.0)),
         Reactant(
             name="olivine-ss",
@@ -1163,32 +1069,23 @@ def test_write_eq6_input_maps_every_reactant_kind(kernel: Eq36Kernel, dump_eq6: 
     )
 
 
-def test_write_eq6_input_maps_fixed_gas_reactants_to_fixed_fugacities(
-    kernel: Eq36Kernel, dump_eq6: mock.MagicMock
-) -> None:
+def test_build_eq6_problem_maps_fixed_gas_reactants_to_fixed_fugacities(kernel: Eq36Kernel) -> None:
     fixed_gas = FixedGasReactant(name="O2(g)", log_moles=np.float64(0.0), log_fugacity=np.float64(-50.0))
     point = _make_point(_settings(), species=_o2(), fixed_gas_reactants=[fixed_gas])
 
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+    problem = kernel.build_eq6_problem(point)
 
-    problem = _eq6_problem(dump_eq6)
     assert problem.reactants == ()
     assert problem.fixed_fugacities == (FixedFugacity(gas="O2(g)", moles_to_add=1.0, log_fugacity=-50.0),)
 
 
-def test_write_eq6_input_maps_the_problem_conditions(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
+def test_build_eq6_problem_maps_the_problem_conditions(kernel: Eq36Kernel) -> None:
     point = _make_point(_settings(), species=_o2(), temperature=150.0, pressure=4.76)
-    handle = _NamedStringIO("problem.6i")
+    problem = kernel.build_eq6_problem(point)
 
-    path = kernel.write_eq6_input(point, pickup=PICKUP, file=handle)
-
-    problem = _eq6_problem(dump_eq6)
-    assert path == "problem.6i"
-    assert dump_eq6.call_args.args[1] is handle
     assert problem.title == "problem.6i"
     assert problem.temperature == ConstantTemperature(celsius=150.0)
     assert problem.pressure == DataFileCurve()
-    assert problem.bottom_half is PICKUP
 
 
 @pytest.mark.parametrize(
@@ -1200,9 +1097,7 @@ def test_write_eq6_input_maps_the_problem_conditions(kernel: Eq36Kernel, dump_eq
         (JTEMP.FLUID_MIXING, FluidMixingTemperature(fluid1=150.0, fluid2=25.0, mass_ratio_factor=2.5)),
     ],
 )
-def test_write_eq6_input_maps_the_temperature_option(
-    kernel: Eq36Kernel, dump_eq6: mock.MagicMock, jtemp: JTEMP, expected: object
-) -> None:
+def test_build_eq6_problem_maps_the_temperature_option(kernel: Eq36Kernel, jtemp: JTEMP, expected: object) -> None:
     settings = _settings()
     assert settings.eq6_config is not None
     settings.eq6_config.jtemp = jtemp
@@ -1210,9 +1105,9 @@ def test_write_eq6_input_maps_the_temperature_option(
     settings.eq6_config.ttk2 = np.float64(25.0)
     point = _make_point(settings, species=_o2(), temperature=150.0)
 
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+    problem = kernel.build_eq6_problem(point)
 
-    assert _eq6_problem(dump_eq6).temperature == expected
+    assert problem.temperature == expected
 
 
 @pytest.mark.parametrize(
@@ -1236,18 +1131,16 @@ def test_write_eq6_input_maps_the_temperature_option(
         ),
     ],
 )
-def test_write_eq6_input_maps_mineral_suppressions(
+def test_build_eq6_problem_maps_mineral_suppressions(
     kernel: Eq36Kernel,
-    dump_eq6: mock.MagicMock,
     suppressions: list[Suppression],
     subset_suppressions: tuple[object, ...],
     exceptions: tuple[str, ...],
 ) -> None:
     point = _make_point(_settings(), species=_o2(), suppressions=suppressions)
 
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+    problem = kernel.build_eq6_problem(point)
 
-    problem = _eq6_problem(dump_eq6)
     assert problem.subset_suppressions == subset_suppressions
     assert problem.suppression_exceptions == exceptions
 
@@ -1262,21 +1155,19 @@ def test_write_eq6_input_maps_mineral_suppressions(
         Suppression(type="solid solutions", name="Feldspar_ss", exceptions=[SuppressionException(name="Albite")]),
     ],
 )
-def test_write_eq6_input_rejects_invalid_suppressions(kernel: Eq36Kernel, suppression: Suppression) -> None:
+def test_build_eq6_problem_rejects_invalid_suppressions(kernel: Eq36Kernel, suppression: Suppression) -> None:
     point = _make_point(_settings(), species=_o2(), suppressions=[suppression])
 
     with pytest.raises(EleanorKernelError):
-        _ = kernel.write_eq6_input(point, pickup=PICKUP, file=_NamedStringIO("problem.6i"))
+        _ = kernel.build_eq6_problem(point)
 
 
-def _write_eq6_problem(kernel: Eq36Kernel, dump: mock.MagicMock, settings: Eq36Settings) -> Eq6Problem:
-    dump.reset_mock()
-    _ = kernel.write_eq6_input(_make_point(settings, species=_o2()), pickup=PICKUP, file=_NamedStringIO("problem.6i"))
-    return _eq6_problem(dump)
+def _build_eq6_problem(kernel: Eq36Kernel, settings: Eq36Settings) -> Eq6Problem:
+    return kernel.build_eq6_problem(_make_point(settings, species=_o2()))
 
 
-def test_write_eq6_input_default_run_parameters(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
-    problem = _write_eq6_problem(kernel, dump_eq6, _settings())
+def test_build_eq6_problem_default_run_parameters(kernel: Eq36Kernel) -> None:
+    problem = _build_eq6_problem(kernel, _settings())
 
     assert problem.run.xi_start == 0.0
     assert problem.run.xi_max == 100.0
@@ -1284,7 +1175,7 @@ def test_write_eq6_input_default_run_parameters(kernel: Eq36Kernel, dump_eq6: mo
     assert problem.plot_intervals == Intervals(steps=10000)
 
 
-def test_write_eq6_input_maps_the_run_parameters(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
+def test_build_eq6_problem_maps_the_run_parameters(kernel: Eq36Kernel) -> None:
     settings = _settings()
     assert settings.eq6_config is not None
     config = settings.eq6_config
@@ -1295,7 +1186,7 @@ def test_write_eq6_input_maps_the_run_parameters(kernel: Eq36Kernel, dump_eq6: m
     config.log_fo2_min, config.log_fo2_max = np.float64(-70.0), np.float64(-1.0)
     config.aw_min, config.aw_max = np.float64(0.1), np.float64(0.9)
 
-    problem = _write_eq6_problem(kernel, dump_eq6, settings)
+    problem = _build_eq6_problem(kernel, settings)
 
     assert problem.run == RunParameters(
         xi_start=0.5,
@@ -1314,7 +1205,7 @@ def test_write_eq6_input_maps_the_run_parameters(kernel: Eq36Kernel, dump_eq6: m
     )
 
 
-def test_write_eq6_input_maps_the_print_intervals(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
+def test_build_eq6_problem_maps_the_print_intervals(kernel: Eq36Kernel) -> None:
     settings = _settings()
     assert settings.eq6_config is not None
     config = settings.eq6_config
@@ -1328,7 +1219,7 @@ def test_write_eq6_input_maps_the_print_intervals(kernel: Eq36Kernel, dump_eq6: 
     config.aw_print_interval = np.float64(8.0)
     config.steps_print_interval = 9
 
-    problem = _write_eq6_problem(kernel, dump_eq6, settings)
+    problem = _build_eq6_problem(kernel, settings)
 
     assert problem.print_intervals == Intervals(
         xi=1.0, log_xi=2.0, time=3.0, log_time=4.0, ph=5.0, eh=6.0, log_fo2=7.0, aw=8.0, steps=9
@@ -1358,20 +1249,19 @@ def test_write_eq6_input_maps_the_print_intervals(kernel: Eq36Kernel, dump_eq6: 
         ("iopt_20", IOPT_20.FLUID_MIXING_PICKUP, "advanced_pickup", Eq6AdvancedPickup.FLUID_MIXING),
     ],
 )
-def test_write_eq6_input_maps_each_model_option(
+def test_build_eq6_problem_maps_each_model_option(
     kernel: Eq36Kernel,
-    dump_eq6: mock.MagicMock,
     attr: str,
     value: object,
     field: str,
     expected: object,
 ) -> None:
     """Changing one option changes exactly the matching pyeq36 field."""
-    baseline = _write_eq6_problem(kernel, dump_eq6, _settings()).model_options
+    baseline = _build_eq6_problem(kernel, _settings()).model_options
     settings = _settings()
     setattr(settings.eq6_config, attr, value)
 
-    options = _write_eq6_problem(kernel, dump_eq6, settings).model_options
+    options = _build_eq6_problem(kernel, settings).model_options
 
     assert options == replace(baseline, **{field: expected})
 
@@ -1380,66 +1270,89 @@ def test_write_eq6_input_maps_each_model_option(
     ("attr", "value", "field", "expected"),
     [*PRINT_OPTION_CASES, ("iopr_8", IOPR_8.DONT_PRINT_FUGACITIES, "fugacities", False)],
 )
-def test_write_eq6_input_maps_each_print_option(
+def test_build_eq6_problem_maps_each_print_option(
     kernel: Eq36Kernel,
-    dump_eq6: mock.MagicMock,
     attr: str,
     value: object,
     field: str,
     expected: object,
 ) -> None:
     """Changing one option changes exactly the matching pyeq36 field."""
-    baseline = _write_eq6_problem(kernel, dump_eq6, _settings()).print_options
+    baseline = _build_eq6_problem(kernel, _settings()).print_options
     settings = _settings()
     setattr(settings.eq6_config, attr, value)
 
-    options = _write_eq6_problem(kernel, dump_eq6, settings).print_options
+    options = _build_eq6_problem(kernel, settings).print_options
 
     assert options == replace(baseline, **{field: expected})
 
 
-def test_write_eq6_input_prints_fugacities_by_default(kernel: Eq36Kernel, dump_eq6: mock.MagicMock) -> None:
-    assert _write_eq6_problem(kernel, dump_eq6, _settings()).print_options.fugacities
+def test_build_eq6_problem_prints_fugacities_by_default(kernel: Eq36Kernel) -> None:
+    assert _build_eq6_problem(kernel, _settings()).print_options.fugacities
 
 
-def test_write_eq6_input_string_path_opens_the_file(
-    kernel: Eq36Kernel, dump_eq6: mock.MagicMock, mocker: MockerFixture
-) -> None:
-    handle = _NamedStringIO("wrapped.6i")
-    open_mock = mocker.patch.object(Path, "open", return_value=contextlib.nullcontext(handle))
-
-    path = kernel.write_eq6_input(_make_point(_settings(), species=_o2()), pickup=PICKUP, file="wrapped.6i")
-
-    open_mock.assert_called_once_with("w")
-    assert path == "wrapped.6i"
-    assert dump_eq6.call_args.args[1] is handle
+# -- convert_output -----------------------------------------------------------
 
 
-@pytest.mark.usefixtures("dump_eq6")
-def test_write_eq6_input_none_file_defaults_to_problem_6i(kernel: Eq36Kernel, mocker: MockerFixture) -> None:
-    handle = _NamedStringIO("problem.6i")
-    open_mock = mocker.patch.object(Path, "open", return_value=contextlib.nullcontext(handle))
+def test_convert_output_converts_each_output_in_order(mocker: MockerFixture) -> None:
+    eq3 = _eq3_output(cast(Output[Eq3Step], mock.sentinel.eq3))
+    eq6 = _eq6_output(cast(Output[Eq6Step], mock.sentinel.eq6))
+    convert_eq3 = mocker.patch("eleanor.kernel.eq36.kernel.convert_eq3_output", return_value="eq3 point")
+    convert_eq6 = mocker.patch("eleanor.kernel.eq36.kernel.convert_eq6_output", return_value=["eq6 a", "eq6 b"])
 
-    path = kernel.write_eq6_input(_make_point(_settings(), species=_o2()), pickup=PICKUP, file=None)
+    points = convert_output([eq3, eq6], track_path=True)
 
-    open_mock.assert_called_once_with("w")
-    assert path == "problem.6i"
-
-
-def test_write_eq6_input_renders_a_menu_input_file_ending_with_the_pickup(kernel: Eq36Kernel) -> None:
-    mineral = MineralReactant(name="Calcite", log_moles=np.float64(0.0), titration_rate=np.float64(1.0))
-    point = _make_point(_settings(), species=_o2(), mineral_reactants=[mineral])
-    handle = _NamedStringIO("problem.6i")
-
-    _ = kernel.write_eq6_input(point, pickup=PICKUP, file=handle)
-
-    output = handle.getvalue()
-    assert output.startswith("|---")
-    assert "Calcite" in output
-    assert output.endswith(PICKUP.text)
+    assert points == ["eq3 point", "eq6 a", "eq6 b"]
+    convert_eq3.assert_called_once_with(eq3)
+    convert_eq6.assert_called_once_with(eq6, True)
 
 
-# -- read_eq3_output ----------------------------------------------------------
+def test_convert_output_converts_an_eq3_only_run(mocker: MockerFixture) -> None:
+    eq3 = _eq3_output(cast(Output[Eq3Step], mock.sentinel.eq3))
+    _ = mocker.patch("eleanor.kernel.eq36.kernel.convert_eq3_output", return_value="eq3 point")
+    convert_eq6 = mocker.patch("eleanor.kernel.eq36.kernel.convert_eq6_output")
+
+    assert convert_output([eq3]) == ["eq3 point"]
+    convert_eq6.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("outputs", "message"),
+    [
+        ([], "no output returned from parsers"),
+        (["eq6"], "output 0 from parser is of type Eq6Output, expected Eq3Output"),
+        (["eq3", "eq3"], "output 1 from parser is of type Eq3Output, expected Eq6Output"),
+    ],
+)
+def test_convert_output_rejects_unexpected_outputs(outputs: list[str], message: str) -> None:
+    kinds = {
+        "eq3": _eq3_output(cast(Output[Eq3Step], mock.sentinel.eq3)),
+        "eq6": _eq6_output(cast(Output[Eq6Step], mock.sentinel.eq6)),
+    }
+
+    with pytest.raises(EleanorKernelError, match=message) as excinfo:
+        _ = convert_output([kinds[kind] for kind in outputs])
+
+    assert excinfo.value.code == 1
+
+
+# -- convert_eq3_output -------------------------------------------------------
+
+
+def _eq3_output(output: Output[Eq3Step]) -> Eq3Output:
+    return Eq3Output(stdout=b"", stderr=b"", output_path="problem.3o", output=output)
+
+
+def _eq6_output(output: Output[Eq6Step]) -> Eq6Output:
+    return Eq6Output(stdout=b"", stderr=b"", output_path="problem.6o", output=output)
+
+
+def _read_eq3(path: Path) -> es.Point:
+    return convert_eq3_output(_eq3_output(parse_eq3(path)))
+
+
+def _read_eq6(path: Path, track_path: bool = False) -> list[es.Point]:
+    return convert_eq6_output(_eq6_output(parse_eq6(path)), track_path=track_path)
 
 
 def _find(items: list[es.AqueousSpecies] | list[es.PureSolid], name: str) -> es.AqueousSpecies | es.PureSolid:
@@ -1473,8 +1386,8 @@ def _find(items: list[es.AqueousSpecies] | list[es.PureSolid], name: str) -> es.
         ),
     ],
 )
-def test_read_eq3_output_reads_a_real_output(case: str, expected: dict[str, float]) -> None:
-    point = Eq36Kernel.read_eq3_output(FIXTURES / case / "problem.3o")
+def test_convert_eq3_output_reads_a_real_output(case: str, expected: dict[str, float]) -> None:
+    point = _read_eq3(FIXTURES / case / "problem.3o")
 
     hydrogen = _find(point.aqueous_species, "H+")
     barite = _find(point.pure_solids, "barite")
@@ -1505,53 +1418,32 @@ def test_read_eq3_output_reads_a_real_output(case: str, expected: dict[str, floa
         ("250", 0.887629, 2.29584e-05),
     ],
 )
-def test_read_eq3_output_reads_element_mass_fractions_in_kg_per_kg_solution(
+def test_convert_eq3_output_reads_element_mass_fractions_in_kg_per_kg_solution(
     case: str, oxygen: float, sodium: float
 ) -> None:
-    point = Eq36Kernel.read_eq3_output(FIXTURES / case / "problem.3o")
+    point = _read_eq3(FIXTURES / case / "problem.3o")
 
     assert _find(point.elements, "O").mass_fraction == pytest.approx(oxygen)
     assert _find(point.elements, "Na").mass_fraction == pytest.approx(sodium)
     assert sum(element.mass_fraction for element in point.elements) == pytest.approx(1.0, rel=1e-3)
 
 
-def test_read_eq3_output_without_hypothetical_solid_solutions() -> None:
-    point = Eq36Kernel.read_eq3_output(FIXTURES / "no-hypothetical-solid-solutions.3o")
+def test_convert_eq3_output_without_hypothetical_solid_solutions() -> None:
+    point = _read_eq3(FIXTURES / "no-hypothetical-solid-solutions.3o")
 
     assert point.solid_solutions == []
     assert point.gases == []
 
 
-@pytest.mark.parametrize("reader", [Eq36Kernel.read_eq3_output, Eq36Kernel.read_eq6_output])
-def test_readers_report_a_missing_output_file_as_a_parser_error(reader: object, tmp_path: Path) -> None:
-    with pytest.raises(EleanorKernelError, match="failed to open output file") as excinfo:
-        _ = reader(tmp_path / "missing.out")  # pyright: ignore[reportCallIssue]
-
-    assert excinfo.value.code == 91
+def _eq3_step_output(step: Eq3Step | ReportedError) -> Eq3Output:
+    return _eq3_output(Output(problems=[Problem(steps=[step])]))
 
 
-@pytest.mark.parametrize("reader", [Eq36Kernel.read_eq3_output, Eq36Kernel.read_eq6_output])
-def test_readers_report_an_unparseable_output_file_as_a_parser_error(reader: object, tmp_path: Path) -> None:
-    path = tmp_path / "garbage.out"
-    _ = path.write_text("garbage\n")
-
-    with pytest.raises(EleanorKernelError) as excinfo:
-        _ = reader(path)  # pyright: ignore[reportCallIssue]
-
-    assert excinfo.value.code == 91
-    assert str(path) in str(excinfo.value)
-
-
-def _patch_eq3_step(mocker: MockerFixture, step: object) -> None:
-    output = SimpleNamespace(problems=[SimpleNamespace(steps=[step])])
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.parse_eq3", return_value=output)
-
-
-def test_read_eq3_output_raises_a_reported_error(mocker: MockerFixture) -> None:
-    _patch_eq3_step(mocker, ReportedError(msg="(EQ3NR/eq3nr) the input is wrong", filename=None, linenum=12))
+def test_convert_eq3_output_raises_a_reported_error() -> None:
+    output = _eq3_step_output(ReportedError(msg="(EQ3NR/eq3nr) the input is wrong", filename=None, linenum=12))
 
     with pytest.raises(EleanorKernelError, match="the input is wrong") as excinfo:
-        _ = Eq36Kernel.read_eq3_output("problem.3o")
+        _ = convert_eq3_output(output)
 
     assert excinfo.value.code == RunCode.EQ3_ERROR
 
@@ -1563,20 +1455,18 @@ def test_read_eq3_output_raises_a_reported_error(mocker: MockerFixture) -> None:
         (("Fe+3", "Fe+2"), "Fe+3/Fe+2"),
     ],
 )
-def test_read_eq3_output_names_redox_couples(
-    mocker: MockerFixture, couple: str | tuple[str, str], expected: str
-) -> None:
+def test_convert_eq3_output_names_redox_couples(couple: str | tuple[str, str], expected: str) -> None:
     step = parse_eq3(FIXTURES / "200" / "problem.3o").problems[0].steps[0]
     reactions = [replace(step.redox_reactions[0], couple=couple)]
-    _patch_eq3_step(mocker, replace(step, redox_reactions=reactions))
+    output = _eq3_step_output(replace(step, redox_reactions=reactions))
 
-    point = Eq36Kernel.read_eq3_output("problem.3o")
+    point = convert_eq3_output(output)
 
     assert [r.couple for r in point.redox_reactions] == [expected]
 
 
-def test_read_eq3_output_keeps_the_default_redox_couple() -> None:
-    point = Eq36Kernel.read_eq3_output(FIXTURES / "200" / "problem.3o")
+def test_convert_eq3_output_keeps_the_default_redox_couple() -> None:
+    point = _read_eq3(FIXTURES / "200" / "problem.3o")
 
     assert [r.couple for r in point.redox_reactions] == ["DEFAULT"]
 
@@ -1588,23 +1478,21 @@ def test_read_eq3_output_keeps_the_default_redox_couple() -> None:
         ({"oxygen_fugacity": None}, "eq3 output has no oxygen fugacity"),
     ],
 )
-def test_read_eq3_output_rejects_incomplete_steps(
-    mocker: MockerFixture, changes: dict[str, object], message: str
-) -> None:
+def test_convert_eq3_output_rejects_incomplete_steps(changes: dict[str, object], message: str) -> None:
     step = parse_eq3(FIXTURES / "200" / "problem.3o").problems[0].steps[0]
-    _patch_eq3_step(mocker, replace(step, **changes))
+    output = _eq3_step_output(replace(step, **changes))
 
     with pytest.raises(EleanorKernelError, match=message):
-        _ = Eq36Kernel.read_eq3_output("problem.3o")
+        _ = convert_eq3_output(output)
 
 
 def _with_nan[T](entries: list[T], name: str, field: str) -> list[T]:
     return [replace(entry, **{field: np.nan}) if entry.name == name else entry for entry in entries]
 
 
-def test_read_eq3_output_drops_pure_solids_with_overflowed_affinities() -> None:
+def test_convert_eq3_output_drops_pure_solids_with_overflowed_affinities() -> None:
     """EQ3/6 print ``**********`` for an affinity that overflows, which pyeq36 reads as NaN."""
-    point = Eq36Kernel.read_eq3_output(FIXTURES / "200" / "problem.3o")
+    point = _read_eq3(FIXTURES / "200" / "problem.3o")
     names = {s.name for s in point.pure_solids}
 
     assert "antigorite" not in names
@@ -1613,40 +1501,41 @@ def test_read_eq3_output_drops_pure_solids_with_overflowed_affinities() -> None:
 
 
 @pytest.mark.parametrize("field", ["log_qk", "affinity"])
-def test_read_eq3_output_drops_solid_solutions_with_nan_saturation_states(mocker: MockerFixture, field: str) -> None:
+def test_convert_eq3_output_drops_solid_solutions_with_nan_saturation_states(field: str) -> None:
     step = parse_eq3(FIXTURES / "200" / "problem.3o").problems[0].steps[0]
     states = step.hypothetical_solid_solution_saturation_states
     assert states is not None
     name = states[0].name
-    _patch_eq3_step(mocker, replace(step, hypothetical_solid_solution_saturation_states=_with_nan(states, name, field)))
+    output = _eq3_step_output(
+        replace(step, hypothetical_solid_solution_saturation_states=_with_nan(states, name, field))
+    )
 
-    point = Eq36Kernel.read_eq3_output("problem.3o")
+    point = convert_eq3_output(output)
 
     assert name not in {s.name for s in point.solid_solutions}
     assert len(point.solid_solutions) == len(states) - 1
 
 
 @pytest.mark.parametrize("field", ["log_qk", "affinity"])
-def test_read_eq3_output_drops_end_members_with_nan_saturation_states(mocker: MockerFixture, field: str) -> None:
+def test_convert_eq3_output_drops_end_members_with_nan_saturation_states(field: str) -> None:
     step = parse_eq3(FIXTURES / "200" / "problem.3o").problems[0].steps[0]
     states = step.hypothetical_solid_solution_saturation_states
     assert states is not None
     target = next(s for s in states if len(s.end_members) > 1)
     dropped = target.end_members[0].name
     changed = replace(target, end_members=_with_nan(target.end_members, dropped, field))
-    _patch_eq3_step(
-        mocker,
-        replace(step, hypothetical_solid_solution_saturation_states=[changed if s is target else s for s in states]),
+    output = _eq3_step_output(
+        replace(step, hypothetical_solid_solution_saturation_states=[changed if s is target else s for s in states])
     )
 
-    point = Eq36Kernel.read_eq3_output("problem.3o")
+    point = convert_eq3_output(output)
 
     solid_solution = next(s for s in point.solid_solutions if s.name == target.name)
     assert [em.name for em in solid_solution.end_members] == [em.name for em in target.end_members[1:]]
     assert len(point.solid_solutions) == len(states)
 
 
-# -- read_eq6_output ----------------------------------------------------------
+# -- convert_eq6_output -------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -1676,8 +1565,8 @@ def test_read_eq3_output_drops_end_members_with_nan_saturation_states(mocker: Mo
         ),
     ],
 )
-def test_read_eq6_output_reads_the_last_step_of_a_real_output(case: str, expected: dict[str, float]) -> None:
-    (point,) = Eq36Kernel.read_eq6_output(FIXTURES / case / "problem.6o")
+def test_convert_eq6_output_reads_the_last_step_of_a_real_output(case: str, expected: dict[str, float]) -> None:
+    (point,) = _read_eq6(FIXTURES / case / "problem.6o")
 
     assert point.stage == "eq6"
     assert point.log_xi == pytest.approx(-0.9188868277797307)
@@ -1702,18 +1591,18 @@ def test_read_eq6_output_reads_the_last_step_of_a_real_output(case: str, expecte
         ("250", 0.886785, 2.42566e-05),
     ],
 )
-def test_read_eq6_output_reads_element_mass_fractions_in_kg_per_kg_solution(
+def test_convert_eq6_output_reads_element_mass_fractions_in_kg_per_kg_solution(
     case: str, oxygen: float, sodium: float
 ) -> None:
-    (point,) = Eq36Kernel.read_eq6_output(FIXTURES / case / "problem.6o")
+    (point,) = _read_eq6(FIXTURES / case / "problem.6o")
 
     assert _find(point.elements, "O").mass_fraction == pytest.approx(oxygen)
     assert _find(point.elements, "Na").mass_fraction == pytest.approx(sodium)
     assert sum(element.mass_fraction for element in point.elements) == pytest.approx(1.0, rel=1e-3)
 
 
-def test_read_eq6_output_with_suppressed_minerals_and_solid_solutions() -> None:
-    (point,) = Eq36Kernel.read_eq6_output(FIXTURES / "suppressed-minerals-and-solid-solutions.6o")
+def test_convert_eq6_output_with_suppressed_minerals_and_solid_solutions() -> None:
+    (point,) = _read_eq6(FIXTURES / "suppressed-minerals-and-solid-solutions.6o")
 
     assert point.solid_solutions == []
     assert len(point.gases) == 11
@@ -1721,7 +1610,7 @@ def test_read_eq6_output_with_suppressed_minerals_and_solid_solutions() -> None:
 
 @functools.cache
 def _eq6_path(fixture: str) -> list[es.Point]:
-    return Eq36Kernel.read_eq6_output(FIXTURES / fixture, track_path=True)
+    return _read_eq6(FIXTURES / fixture, track_path=True)
 
 
 @pytest.mark.parametrize(
@@ -1731,7 +1620,7 @@ def _eq6_path(fixture: str) -> list[es.Point]:
         ("250", {"steps": 375, "temperature": 250.0, "nbs_pH_first": 2.5549, "aqueous_first_count": 124}),
     ],
 )
-def test_read_eq6_output_reads_the_full_path_of_a_real_output(case: str, expected: dict[str, float]) -> None:
+def test_convert_eq6_output_reads_the_full_path_of_a_real_output(case: str, expected: dict[str, float]) -> None:
     path = _eq6_path(f"{case}/problem.6o")
     first, last = path[0], path[-1]
 
@@ -1756,8 +1645,8 @@ def test_read_eq6_output_reads_the_full_path_of_a_real_output(case: str, expecte
 
 
 @pytest.mark.parametrize("case", ["200", "250"])
-def test_read_eq6_output_first_step_matches_the_eq3_initial_state(case: str) -> None:
-    eq3 = Eq36Kernel.read_eq3_output(FIXTURES / case / "problem.3o")
+def test_convert_eq6_output_first_step_matches_the_eq3_initial_state(case: str) -> None:
+    eq3 = _read_eq3(FIXTURES / case / "problem.3o")
     eq6_first = _eq6_path(f"{case}/problem.6o")[0]
 
     assert eq6_first.temperature == pytest.approx(eq3.temperature)
@@ -1789,7 +1678,7 @@ def test_read_eq6_output_first_step_matches_the_eq3_initial_state(case: str) -> 
         ("250", 301, ["magnetite"], ["serpentine-ss"], 2.59509, 2.28514, 0.309956),
     ],
 )
-def test_read_eq6_output_takes_precipitated_solids_from_the_es_summary(
+def test_convert_eq6_output_takes_precipitated_solids_from_the_es_summary(
     case: str,
     step: int,
     pure_solids: list[str],
@@ -1808,7 +1697,7 @@ def test_read_eq6_output_takes_precipitated_solids_from_the_es_summary(
     assert point.custom_properties["solid_mass_change"] == change
 
 
-def test_read_eq6_output_gives_precipitated_solid_solutions_their_end_members() -> None:
+def test_convert_eq6_output_gives_precipitated_solid_solutions_their_end_members() -> None:
     last = _eq6_path("200/problem.6o")[-1]
     serpentine = next(s for s in last.solid_solutions if s.name == "serpentine-ss")
 
@@ -1817,7 +1706,7 @@ def test_read_eq6_output_gives_precipitated_solid_solutions_their_end_members() 
     assert all(s.end_members == [] for s in last.solid_solutions if not np.isfinite(s.log_moles))
 
 
-def test_read_eq6_output_drops_pure_solids_with_overflowed_affinities() -> None:
+def test_convert_eq6_output_drops_pure_solids_with_overflowed_affinities() -> None:
     """EQ3/6 print ``**********`` for an affinity that overflows, which pyeq36 reads as NaN."""
     path = _eq6_path("200/problem.6o")
     first = {s.name for s in path[0].pure_solids}
@@ -1830,7 +1719,7 @@ def test_read_eq6_output_drops_pure_solids_with_overflowed_affinities() -> None:
     assert not any(np.isnan(s.affinity) or np.isnan(s.log_qk) for point in path for s in point.pure_solids)
 
 
-def test_read_eq6_output_records_the_amount_of_a_fixed_fugacity_phase() -> None:
+def test_convert_eq6_output_records_the_amount_of_a_fixed_fugacity_phase() -> None:
     path = _eq6_path("suppressed-minerals-and-solid-solutions.6o")
     fixed = next(s for s in path[-1].pure_solids if s.name == "fix_fN2(g)")
 
@@ -1850,7 +1739,9 @@ AFFINITY_CASES = pytest.mark.parametrize(
 
 @pytest.mark.xfail(reason="pyeq36 does not yet read the reactant affinities and relative rates", strict=True)
 @AFFINITY_CASES
-def test_read_eq6_output_reads_the_reactant_affinities_and_relative_rates(case: str, first: float, last: float) -> None:
+def test_convert_eq6_output_reads_the_reactant_affinities_and_relative_rates(
+    case: str, first: float, last: float
+) -> None:
     path = _eq6_path(f"{case}/problem.6o")
 
     for point, affinity in ((path[0], first), (path[-1], last)):
@@ -1862,7 +1753,7 @@ def test_read_eq6_output_reads_the_reactant_affinities_and_relative_rates(case: 
 
 @pytest.mark.xfail(reason="pyeq36 does not yet read the affinity of the overall irreversible reaction", strict=True)
 @AFFINITY_CASES
-def test_read_eq6_output_reads_the_overall_affinity(case: str, first: float, last: float) -> None:
+def test_convert_eq6_output_reads_the_overall_affinity(case: str, first: float, last: float) -> None:
     path = _eq6_path(f"{case}/problem.6o")
 
     assert path[0].custom_properties["overall_affinity"] == pytest.approx(first)
@@ -1870,14 +1761,13 @@ def test_read_eq6_output_reads_the_overall_affinity(case: str, first: float, las
 
 
 @pytest.mark.parametrize(("track_path", "expected"), [(False, ["last"]), (True, ["first", "last"])])
-def test_read_eq6_output_track_path_selects_the_steps_to_convert(
+def test_convert_eq6_output_track_path_selects_the_steps_to_convert(
     mocker: MockerFixture, track_path: bool, expected: list[str]
 ) -> None:
-    output = SimpleNamespace(problems=[SimpleNamespace(steps=["first", "last"])])
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.parse_eq6", return_value=output)
+    output = _eq6_output(cast(Output[Eq6Step], SimpleNamespace(problems=[SimpleNamespace(steps=["first", "last"])])))
     convert = mocker.patch("eleanor.kernel.eq36.kernel.convert_step", side_effect=lambda step: step)
 
-    points = Eq36Kernel.read_eq6_output("problem.6o", track_path=track_path)
+    points = convert_eq6_output(output, track_path=track_path)
 
     assert points == expected
     assert [call.args[0] for call in convert.call_args_list] == expected
@@ -2107,13 +1997,12 @@ def test_run_applies_filter_to_combined_results(kernel: Eq36Kernel, mocker: Mock
 
     _ = mocker.patch.object(kernel, "resolve_kernel_settings", return_value=settings)
     _ = mocker.patch("eleanor.kernel.eq36.kernel.read_data1")
-    _ = mocker.patch.object(kernel, "write_eq3_input", return_value="problem.3i")
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.eq3nr")
-    _ = mocker.patch.object(Eq36Kernel, "read_eq3_output", return_value=kept_eq3)
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.read_pickup_lines", return_value=PICKUP)
-    _ = mocker.patch.object(kernel, "write_eq6_input", return_value="problem.6i")
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.eq6")
-    _ = mocker.patch.object(Eq36Kernel, "read_eq6_output", return_value=[rejected_eq6, kept_absent_eq6])
+    _ = mocker.patch.object(kernel, "build_eq3_problem")
+    _ = mocker.patch.object(kernel, "build_eq6_problem")
+    _ = mocker.patch("eleanor.kernel.eq36.kernel.chain")
+    _ = mocker.patch(
+        "eleanor.kernel.eq36.kernel.convert_output", return_value=[kept_eq3, rejected_eq6, kept_absent_eq6]
+    )
 
     output = kernel.run(point)
 
@@ -2269,16 +2158,13 @@ def test_copy_data_archives_a_symlinked_data1_at_its_recorded_relative_path(
 
 @contextlib.contextmanager
 def _eq36_mocks(kernel: Eq36Kernel, settings: Eq36Settings, mocker: MockerFixture) -> Iterator[SimpleNamespace]:
-    """Patch out the eq3/eq6 pipeline, yielding the eq3nr and eq6 execution mocks."""
+    """Patch out the eq3/eq6 pipeline, yielding the chain mock."""
     _ = mocker.patch.object(kernel, "resolve_kernel_settings", return_value=settings)
-    _ = mocker.patch.object(kernel, "write_eq3_input", return_value="problem.3i")
-    eq3nr = mocker.patch("eleanor.kernel.eq36.kernel.eq3nr")
-    _ = mocker.patch.object(Eq36Kernel, "read_eq3_output", return_value=SimpleNamespace(stage="eq3"))
-    _ = mocker.patch("eleanor.kernel.eq36.kernel.read_pickup_lines", return_value=PICKUP)
-    _ = mocker.patch.object(kernel, "write_eq6_input", return_value="problem.6i")
-    eq6 = mocker.patch("eleanor.kernel.eq36.kernel.eq6")
-    _ = mocker.patch.object(Eq36Kernel, "read_eq6_output", return_value=[SimpleNamespace(stage="eq6")])
-    yield SimpleNamespace(eq3nr=eq3nr, eq6=eq6)
+    _ = mocker.patch.object(kernel, "build_eq3_problem", return_value=mock.sentinel.eq3_problem)
+    _ = mocker.patch.object(kernel, "build_eq6_problem", return_value=mock.sentinel.eq6_problem)
+    chain = mocker.patch("eleanor.kernel.eq36.kernel.chain")
+    _ = mocker.patch("eleanor.kernel.eq36.kernel.convert_output", return_value=[SimpleNamespace(stage="eq3")])
+    yield SimpleNamespace(chain=chain)
 
 
 def test_run_records_a_relative_data1_file_but_executes_against_the_absolute_path(
@@ -2294,8 +2180,12 @@ def test_run_records_a_relative_data1_file_but_executes_against_the_absolute_pat
         _ = kernel.run(point)
 
     assert settings.data1_file == Path("sub/foo.d1")
-    mocks.eq3nr.assert_called_once_with(box.d1s / "sub" / "foo.d1", "problem.3i", timeout=settings.timeout)
-    mocks.eq6.assert_called_once_with(box.d1s / "sub" / "foo.d1", "problem.6i", timeout=settings.timeout)
+    mocks.chain.assert_called_once_with(
+        box.d1s / "sub" / "foo.d1",
+        mock.sentinel.eq3_problem,
+        mock.sentinel.eq6_problem,
+        timeout=settings.timeout,
+    )
 
 
 def test_run_resolves_a_preconfigured_relative_data1_file_under_the_data1_dir(
@@ -2313,7 +2203,7 @@ def test_run_resolves_a_preconfigured_relative_data1_file_under_the_data1_dir(
 
     find_data1.assert_not_called()
     read_data1.assert_called_once_with(box.d1s / "sub" / "foo.d1")
-    mocks.eq3nr.assert_called_once_with(box.d1s / "sub" / "foo.d1", "problem.3i", timeout=settings.timeout)
+    mocks.chain.assert_called_once_with(box.d1s / "sub" / "foo.d1", mock.sentinel.eq3_problem, timeout=settings.timeout)
     assert settings.data1_file == Path("sub/foo.d1")
 
 

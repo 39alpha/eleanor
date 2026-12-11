@@ -1,15 +1,14 @@
 import contextlib
-import io
 import os
 import warnings
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO, Unpack, cast, override
+from typing import Unpack, cast, override
 
 import numpy as np
-from eq36 import Eq36Error, RunCode, eq3nr, eq6
-from eq36.inputs import dump_eq3, dump_eq6
+from eq36 import Eq36Error, RunCode
+from eq36.format import InputFormat
 from eq36.inputs.common import BasisSwitch, ComponentFraction, DataFileCurve, Suppress
 from eq36.inputs.enums import (
     ActivityModel,
@@ -46,7 +45,6 @@ from eq36.inputs.eq3 import (
     BasisConstraint,
     Couple,
     Eh,
-    Eq3Input,
     Eq3Numerics,
     Eq3Problem,
     LogFO2,
@@ -58,7 +56,6 @@ from eq36.inputs.eq6 import (
     AqueousSpeciesReactant,
     ConstantTemperature,
     ElementAmount,
-    Eq6Input,
     Eq6Numerics,
     Eq6Problem,
     FixedFugacity,
@@ -75,9 +72,10 @@ from eq36.inputs.eq6 import (
     TemperatureLinearInTime,
     TemperatureLinearInXi,
 )
-from eq36.outputs import Data1, Eq6Step, ParserError, ReportedError, parse_eq3, parse_eq6, read_data1
+from eq36.outputs import Data1, Eq6Step, ParserError, ReportedError, read_data1
 from eq36.outputs.models import SolidPhase
 from eq36.outputs.pickup import RawBottomHalf
+from eq36.runners import Eq3Output, Eq6Output, chain
 
 import eleanor.equilibrium_space as es
 import eleanor.util as tool_room
@@ -87,7 +85,7 @@ from eleanor.equilibrium_space import AqueousSpecies, Element, EndMember, Gas, P
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.eq36.constraints import TemperatureRangeConstraint, TPCurveConstraint
 from eleanor.kernel.eq36.settings import FILTER_OPERATIONS, IOPR_8, IOPT_1, IOPT_4, JTEMP, Eq36Settings
-from eleanor.kernel.eq36.util import curve_intersects, read_pickup_lines, safe_log10
+from eleanor.kernel.eq36.util import curve_intersects, safe_log10
 from eleanor.kernel.exceptions import EleanorKernelError, EleanorKernelWarning
 from eleanor.kernel.interface import AbstractKernel
 from eleanor.order import Order
@@ -423,31 +421,26 @@ class Eq36Kernel(AbstractKernel):
                 data1 = read_data1(data1_filepath)
 
             start_date = datetime.now()
-            eq3_input_path = self.write_eq3_input(vs_point, data1, verbose=verbose)
-            _ = eq3nr(data1_filepath, eq3_input_path, timeout=settings.timeout)
-            eq3_results = self.read_eq3_output("problem.3o")
+
+            problems: list[Eq3Problem | Eq6Problem] = [self.build_eq3_problem(vs_point, data1)]
+            if settings.eq6_config is not None:
+                problems.append(self.build_eq6_problem(vs_point))
+
+            output = chain(data1_filepath, *problems, timeout=settings.timeout)
+            points = convert_output(output, track_path=settings.track_path)
+
             complete_date = datetime.now()
-            eq3_results.start_date, eq3_results.complete_date = start_date, complete_date
 
-            if settings.eq6_config is None:
-                eq6_results: list[es.Point] = []
-            else:
-                start_date = datetime.now()
-                pickup = read_pickup_lines()
-                eq6_input_path = self.write_eq6_input(vs_point, pickup=pickup, verbose=verbose)
-                _ = eq6(data1_filepath, eq6_input_path, timeout=settings.timeout)
-                eq6_results = self.read_eq6_output("problem.6o", track_path=settings.track_path)
-                complete_date = datetime.now()
-                for point in eq6_results:
-                    point.start_date, point.complete_date = start_date, complete_date
-
-            points = [eq3_results, *eq6_results]
+            for point in points:
+                point.start_date, point.complete_date = start_date, complete_date
 
             if settings.filter:
                 query = compile_query(es.Point, settings.filter)
                 points = list(filter(_matches_query(query), points))
 
             return points
+        except ParserError as err:
+            raise EleanorKernelError(*err.args, code=91) from err
         except EleanorError:
             raise
         except Eq36Error as err:
@@ -456,15 +449,9 @@ class Eq36Kernel(AbstractKernel):
             msg = "an unexpected error occurred"
             raise EleanorError(msg) from err
 
-    def write_eq3_input(
-        self,
-        vs_point: vs.Point,
-        data1: Data1,
-        file: StrPath | TextIO | None = None,
-        verbose: bool = False,
-    ) -> str:
+    def build_eq3_problem(self, vs_point: vs.Point, data1: Data1) -> Eq3Problem:
         if not self._setup:
-            msg = "kernel is not setup; cannot write eq3 input file"
+            msg = "kernel is not setup; cannot build eq3 problem"
             raise EleanorKernelError(msg)
 
         settings = cast(Eq36Settings, vs_point.kernel.settings)
@@ -474,13 +461,6 @@ class Eq36Kernel(AbstractKernel):
             else:
                 msg = f"eq3/6 redox species ({settings.redox_species}) is unconstrained"
                 raise EleanorKernelError(msg)
-
-        if file is None:
-            file = Path("problem.3i")
-
-        if isinstance(file, (str, Path)):
-            with Path(file).open("w") as handle:
-                return self.write_eq3_input(vs_point, data1, file=handle, verbose=verbose)
 
         if settings.redox_species in {"fO2", "O2(g)"}:
             log_fo2 = vs_point.get_species("O2(g)")
@@ -548,8 +528,8 @@ class Eq36Kernel(AbstractKernel):
 
         alter_suppress = tuple(Suppress(species=x.name) for x in vs_point.suppressions if x.name is not None)
 
-        problem = Eq3Problem(
-            title=f"{Path(file.name).name}",
+        return Eq3Problem(
+            title="problem.3i",
             special_basis_switches=tuple(
                 BasisSwitch(original=old, replacement=new) for old, new in settings.basis_map.items()
             ),
@@ -587,17 +567,7 @@ class Eq36Kernel(AbstractKernel):
             aqueous_scale_factor=vs_point.water_mass,
         )
 
-        dump_eq3(Eq3Input(problems=(problem,)), file)
-
-        return file.name
-
-    def write_eq6_input(
-        self,
-        vs_point: vs.Point,
-        pickup: RawBottomHalf,
-        file: StrPath | TextIO | None = None,
-        verbose: bool = False,
-    ) -> str:
+    def build_eq6_problem(self, vs_point: vs.Point) -> Eq6Problem:
         settings = cast(Eq36Settings, vs_point.kernel.settings)
         if settings.eq6_config is None:
             msg = "no eq6_config provided"
@@ -609,13 +579,6 @@ class Eq36Kernel(AbstractKernel):
             else:
                 msg = f"eq3/6 redox species ({settings.redox_species}) is unconstrained"
                 raise EleanorKernelError(msg)
-
-        if file is None:
-            file = Path("problem.6i")
-
-        if isinstance(file, (str, Path)):
-            with Path(file).open("w") as handle:
-                return self.write_eq6_input(vs_point, file=handle, pickup=pickup, verbose=verbose)
 
         match settings.eq6_config.jtemp:
             case JTEMP.CONSTANT_T:
@@ -745,10 +708,10 @@ class Eq36Kernel(AbstractKernel):
             for r in vs_point.fixed_gas_reactants
         )
 
-        problem = Eq6Problem(
-            title=f"{Path(file.name).name}",
+        return Eq6Problem(
+            title="problem.6i",
             temperature=temperature,
-            bottom_half=pickup,
+            bottom_half=RawBottomHalf(format=InputFormat.MENU, text=""),
             pressure=DataFileCurve(),
             reactants=tuple(reactants),
             fixed_fugacities=fixed_fugacities,
@@ -818,150 +781,160 @@ class Eq36Kernel(AbstractKernel):
             numerics=Eq6Numerics(),
         )
 
-        dump_eq6(Eq6Input(problems=(problem,)), file)
 
-        return file.name
+def convert_output(output: list[Eq3Output | Eq6Output], track_path: bool = False) -> list[es.Point]:
+    if not output:
+        msg = "no output returned from parsers"
+        raise EleanorKernelError(msg, code=1)
+    if not isinstance(output[0], Eq3Output):
+        msg = f"output 0 from parser is of type {type(output[0]).__name__}, expected Eq3Output"
+        raise EleanorKernelError(msg, code=1)
+    for n, out in enumerate(output[1:], start=1):
+        if not isinstance(out, Eq6Output):
+            msg = f"output {n} from parser is of type {type(out).__name__}, expected Eq6Output"
+            raise EleanorKernelError(msg, code=1)
 
-    @staticmethod
-    def read_eq3_output(file: StrPath | io.TextIOWrapper) -> es.Point:
-        try:
-            result = parse_eq3(file).problems[0].steps[0]
-        except ParserError as err:
-            raise EleanorKernelError(*err.args, code=91) from err
+    points: list[es.Point] = []
+    for out in output:
+        if isinstance(out, Eq3Output):
+            points.append(convert_eq3_output(out))
+        else:
+            points.extend(convert_eq6_output(out, track_path))
 
-        if isinstance(result, ReportedError):
-            raise EleanorKernelError(result.msg, code=RunCode.EQ3_ERROR)
+    return points
 
-        if result.redox_properties is None or len(result.redox_properties) == 0:
-            msg = "eq3 output has no redox properties"
-            raise EleanorKernelError(msg)
-        ph_scale, *_ = [r for r in result.redox_properties if r.scale.startswith("NBS")] or [result.redox_properties[0]]
 
-        if result.oxygen_fugacity is None:
-            msg = "eq3 output has no oxygen fugacity"
-            raise EleanorKernelError(msg)
+def convert_eq3_output(output: Eq3Output) -> es.Point:
+    step = output.output.problems[0].steps[0]
 
-        custom_properties: dict[str, np.float64] = {
-            "mole_fraction_water": np.float64(result.aqueous_properties.mole_fraction_water),
-            "log_gamma_water": np.float64(result.aqueous_properties.log_activity_coefficient_water),
-            "log_stoichiometric_ionic_strength": safe_log10(result.aqueous_properties.stoichiometric_ionic_strength),
-            "ionic_asymmetry": np.float64(result.aqueous_properties.ionic_asymmetry),
-            "stoichiometric_ionic_asymmetry": np.float64(result.aqueous_properties.stoichiometric_ionic_asymmetry),
-            "osmotic_coefficient": np.float64(result.aqueous_properties.osmotic_coefficient),
-            "stoichiometric_osmotic_coefficient": np.float64(
-                result.aqueous_properties.stoichiometric_osmotic_coefficient
-            ),
-            "log_sum_molalities": safe_log10(result.aqueous_properties.sum_of_molalities),
-            "log_sum_stoichiometric_molalities": safe_log10(result.aqueous_properties.sum_of_stoichiometric_molalities),
-            "solute_fraction": np.float64(result.aqueous_properties.solute_fraction),
-            "solvent_fraction": np.float64(result.aqueous_properties.solvent_fraction),
-            "charge_imbalance": np.float64(result.electrical_balance_totals.charge_imbalance),
-            "anions": np.float64(result.electrical_balance_totals.anions),
-            "cations": np.float64(result.electrical_balance_totals.cations),
-            "total_charge": np.float64(result.electrical_balance_totals.total_charge),
-            "mean_charge": np.float64(result.electrical_balance_totals.mean_charge),
-        }
+    if isinstance(step, ReportedError):
+        raise EleanorKernelError(step.msg, code=RunCode.EQ3_ERROR)
 
-        if ph_scale.pe is not None:
-            custom_properties["pe"] = np.float64(ph_scale.pe)
-        if ph_scale.Ah is not None:
-            custom_properties["Ah"] = np.float64(ph_scale.Ah)
-        if result.pch is not None:
-            custom_properties["pcH"] = np.float64(result.pch)
-        if result.phcl is not None:
-            custom_properties["pHCl"] = np.float64(result.phcl)
-        if result.aqueous_properties.volumetric_properties is not None:
-            custom_properties["solution_volume"] = np.float64(result.aqueous_properties.volumetric_properties.volume)
-        if result.extended_alkalinity is not None:
-            custom_properties["extended_alkalinity"] = np.float64(result.extended_alkalinity.eq_per_kg_h2o)
+    if step.redox_properties is None or len(step.redox_properties) == 0:
+        msg = "eq3 output has no redox properties"
+        raise EleanorKernelError(msg)
+    ph_scale, *_ = [r for r in step.redox_properties if r.scale.startswith("NBS")] or [step.redox_properties[0]]
 
-        return es.Point(
-            stage="eq3",
-            temperature=np.float64(result.conditions.temperature),
-            pressure=np.float64(result.conditions.pressure),
-            ph=np.float64(ph_scale.ph),
-            log_fo2=np.float64(result.oxygen_fugacity.log_fo2),
-            eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
-            log_activity_water=np.float64(result.aqueous_properties.log_activity_water),
-            log_ionic_strength=safe_log10(result.aqueous_properties.ionic_strength),
-            solute_mass=np.float64(result.aqueous_properties.solute_mass),
-            solvent_mass=np.float64(result.aqueous_properties.solvent_mass),
-            solution_mass=np.float64(result.aqueous_properties.solution_mass),
-            tds=np.float64(result.aqueous_properties.tds_mg_kg),
-            elements=[
-                Element(
-                    name=e.name,
-                    log_molality=safe_log10(e.molality),
-                    mass_fraction=1e-6 * np.float64(e.mass_fraction),
-                )
-                for e in result.elemental_composition
-            ],
-            aqueous_species=[
-                AqueousSpecies(
-                    name=s.name,
-                    log_molality=np.float64(s.log_molality),
-                    log_activity=np.float64(s.log_activity),
-                    log_gamma=np.float64(s.log_gamma),
-                )
-                for s in result.aqueous_species
-            ],
-            pure_solids=[
-                PureSolid(
-                    name=s.name,
-                    log_qk=np.float64(s.log_qk),
-                    affinity=np.float64(s.affinity),
-                )
-                for s in result.pure_solid_saturation_states or []
-                if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
-            ],
-            solid_solutions=[
-                SolidSolution(
-                    name=s.name,
-                    log_qk=np.float64(s.log_qk),
-                    affinity=np.float64(s.affinity),
-                    end_members=[
-                        EndMember(
-                            name=em.name,
-                            log_qk=np.float64(em.log_qk),
-                            affinity=np.float64(em.affinity),
-                        )
-                        for em in s.end_members
-                        if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
-                    ],
-                )
-                for s in result.hypothetical_solid_solution_saturation_states or []
-                if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
-            ],
-            gases=[
-                Gas(
-                    name=g.name,
-                    log_fugacity=np.float64(g.log_fugacity),
-                )
-                for g in result.fugacities or []
-            ],
-            redox_reactions=[
-                RedoxReaction(
-                    couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
-                    eh=np.float64(r.Eh),
-                    pe=np.float64(r.pe),
-                    log_fo2=np.float64(r.log_fo2),
-                    ah=np.float64(r.Ah),
-                )
-                for r in result.redox_reactions
-            ],
-            custom_properties=cast("dict[str, object]", custom_properties),
-        )
+    if step.oxygen_fugacity is None:
+        msg = "eq3 output has no oxygen fugacity"
+        raise EleanorKernelError(msg)
 
-    @staticmethod
-    def read_eq6_output(file: StrPath | io.TextIOWrapper, track_path: bool = False) -> list[es.Point]:
-        try:
-            steps = parse_eq6(file).problems[0].steps
-        except ParserError as err:
-            raise EleanorKernelError(*err.args, code=91) from err
+    custom_properties: dict[str, np.float64] = {
+        "mole_fraction_water": np.float64(step.aqueous_properties.mole_fraction_water),
+        "log_gamma_water": np.float64(step.aqueous_properties.log_activity_coefficient_water),
+        "log_stoichiometric_ionic_strength": safe_log10(step.aqueous_properties.stoichiometric_ionic_strength),
+        "ionic_asymmetry": np.float64(step.aqueous_properties.ionic_asymmetry),
+        "stoichiometric_ionic_asymmetry": np.float64(step.aqueous_properties.stoichiometric_ionic_asymmetry),
+        "osmotic_coefficient": np.float64(step.aqueous_properties.osmotic_coefficient),
+        "stoichiometric_osmotic_coefficient": np.float64(step.aqueous_properties.stoichiometric_osmotic_coefficient),
+        "log_sum_molalities": safe_log10(step.aqueous_properties.sum_of_molalities),
+        "log_sum_stoichiometric_molalities": safe_log10(step.aqueous_properties.sum_of_stoichiometric_molalities),
+        "solute_fraction": np.float64(step.aqueous_properties.solute_fraction),
+        "solvent_fraction": np.float64(step.aqueous_properties.solvent_fraction),
+        "charge_imbalance": np.float64(step.electrical_balance_totals.charge_imbalance),
+        "anions": np.float64(step.electrical_balance_totals.anions),
+        "cations": np.float64(step.electrical_balance_totals.cations),
+        "total_charge": np.float64(step.electrical_balance_totals.total_charge),
+        "mean_charge": np.float64(step.electrical_balance_totals.mean_charge),
+    }
 
-        if track_path:
-            return [convert_step(step) for step in steps]
-        return [convert_step(steps[-1])]
+    if ph_scale.pe is not None:
+        custom_properties["pe"] = np.float64(ph_scale.pe)
+    if ph_scale.Ah is not None:
+        custom_properties["Ah"] = np.float64(ph_scale.Ah)
+    if step.pch is not None:
+        custom_properties["pcH"] = np.float64(step.pch)
+    if step.phcl is not None:
+        custom_properties["pHCl"] = np.float64(step.phcl)
+    if step.aqueous_properties.volumetric_properties is not None:
+        custom_properties["solution_volume"] = np.float64(step.aqueous_properties.volumetric_properties.volume)
+    if step.extended_alkalinity is not None:
+        custom_properties["extended_alkalinity"] = np.float64(step.extended_alkalinity.eq_per_kg_h2o)
+
+    return es.Point(
+        stage="eq3",
+        temperature=np.float64(step.conditions.temperature),
+        pressure=np.float64(step.conditions.pressure),
+        ph=np.float64(ph_scale.ph),
+        log_fo2=np.float64(step.oxygen_fugacity.log_fo2),
+        eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
+        log_activity_water=np.float64(step.aqueous_properties.log_activity_water),
+        log_ionic_strength=safe_log10(step.aqueous_properties.ionic_strength),
+        solute_mass=np.float64(step.aqueous_properties.solute_mass),
+        solvent_mass=np.float64(step.aqueous_properties.solvent_mass),
+        solution_mass=np.float64(step.aqueous_properties.solution_mass),
+        tds=np.float64(step.aqueous_properties.tds_mg_kg),
+        elements=[
+            Element(
+                name=e.name,
+                log_molality=safe_log10(e.molality),
+                mass_fraction=1e-6 * np.float64(e.mass_fraction),
+            )
+            for e in step.elemental_composition
+        ],
+        aqueous_species=[
+            AqueousSpecies(
+                name=s.name,
+                log_molality=np.float64(s.log_molality),
+                log_activity=np.float64(s.log_activity),
+                log_gamma=np.float64(s.log_gamma),
+            )
+            for s in step.aqueous_species
+        ],
+        pure_solids=[
+            PureSolid(
+                name=s.name,
+                log_qk=np.float64(s.log_qk),
+                affinity=np.float64(s.affinity),
+            )
+            for s in step.pure_solid_saturation_states or []
+            if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+        ],
+        solid_solutions=[
+            SolidSolution(
+                name=s.name,
+                log_qk=np.float64(s.log_qk),
+                affinity=np.float64(s.affinity),
+                end_members=[
+                    EndMember(
+                        name=em.name,
+                        log_qk=np.float64(em.log_qk),
+                        affinity=np.float64(em.affinity),
+                    )
+                    for em in s.end_members
+                    if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
+                ],
+            )
+            for s in step.hypothetical_solid_solution_saturation_states or []
+            if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+        ],
+        gases=[
+            Gas(
+                name=g.name,
+                log_fugacity=np.float64(g.log_fugacity),
+            )
+            for g in step.fugacities or []
+        ],
+        redox_reactions=[
+            RedoxReaction(
+                couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
+                eh=np.float64(r.Eh),
+                pe=np.float64(r.pe),
+                log_fo2=np.float64(r.log_fo2),
+                ah=np.float64(r.Ah),
+            )
+            for r in step.redox_reactions
+        ],
+        custom_properties=cast("dict[str, object]", custom_properties),
+    )
+
+
+def convert_eq6_output(output: Eq6Output, track_path: bool = False) -> list[es.Point]:
+    steps = output.output.problems[0].steps
+
+    if track_path:
+        return [convert_step(step) for step in steps]
+    return [convert_step(steps[-1])]
 
 
 def selected_phase_summary(step: Eq6Step) -> list[SolidPhase]:

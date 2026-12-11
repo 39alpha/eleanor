@@ -8,24 +8,92 @@ from pathlib import Path
 from typing import TextIO, Unpack, cast, override
 
 import numpy as np
-from eq36.outputs import Data1, read_data1
+from eq36 import Eq36Error, RunCode, eq3nr, eq6
+from eq36.inputs import dump_eq3, dump_eq6
+from eq36.inputs.common import BasisSwitch, ComponentFraction, DataFileCurve, Suppress
+from eq36.inputs.enums import (
+    ActivityModel,
+    ActivityOptions,
+    BackupFile,
+    CalculationalMode,
+    CorrectorMode,
+    Eq3AdvancedPickup,
+    Eq3DebugOptions,
+    Eq3ModelOptions,
+    Eq6AdvancedPickup,
+    Eq6DebugOptions,
+    Eq6ModelOptions,
+    KineticMode,
+    PhaseBoundarySearch,
+    PhScale,
+    PhysicalSystem,
+    PickupFile,
+    PickupFormat,
+    PrintActivityRatios,
+    PrintConcentrations,
+    PrintMassBalances,
+    PrintOptions,
+    PrintPitzer,
+    PrintReactions,
+    PrintSaturation,
+    SolidSolutions,
+    TabFile,
+    Toggle,
+    ValueConstraint,
+)
+from eq36.inputs.eq3 import (
+    BalanceOn,
+    BasisConstraint,
+    Couple,
+    Eh,
+    Eq3Input,
+    Eq3Numerics,
+    Eq3Problem,
+    LogFO2,
+    O2Line,
+    Pe,
+    Valued,
+)
+from eq36.inputs.eq6 import (
+    AqueousSpeciesReactant,
+    ConstantTemperature,
+    ElementAmount,
+    Eq6Input,
+    Eq6Numerics,
+    Eq6Problem,
+    FixedFugacity,
+    FluidMixingTemperature,
+    GasReactant,
+    Intervals,
+    PureMineral,
+    Reactant,
+    Relative,
+    RunParameters,
+    SolidSolutionReactant,
+    SpecialReactant,
+    SuppressAll,
+    TemperatureLinearInTime,
+    TemperatureLinearInXi,
+)
+from eq36.outputs import Data1, Eq6Step, ParserError, ReportedError, parse_eq3, parse_eq6, read_data1
+from eq36.outputs.models import SolidPhase
+from eq36.outputs.pickup import RawBottomHalf
 
 import eleanor.equilibrium_space as es
 import eleanor.util as tool_room
 import eleanor.variable_space as vs
 from eleanor.constraints.point_builder import PointBuilder
+from eleanor.equilibrium_space import AqueousSpecies, Element, EndMember, Gas, PureSolid, RedoxReaction, SolidSolution
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.eq36.constraints import TemperatureRangeConstraint, TPCurveConstraint
-from eleanor.kernel.eq36.exec import eq3, eq6
-from eleanor.kernel.eq36.parsers import OutputParser3, OutputParser6
-from eleanor.kernel.eq36.settings import FILTER_OPERATIONS, IOPT_1, IOPT_4, Eq3Settings, Eq6Settings, Eq36Settings
-from eleanor.kernel.eq36.util import curve_intersects, read_pickup_lines
+from eleanor.kernel.eq36.settings import FILTER_OPERATIONS, IOPR_8, IOPT_1, IOPT_4, JTEMP, Eq36Settings
+from eleanor.kernel.eq36.util import curve_intersects, read_pickup_lines, safe_log10
 from eleanor.kernel.exceptions import EleanorKernelError, EleanorKernelWarning
 from eleanor.kernel.interface import AbstractKernel
 from eleanor.order import Order
 from eleanor.query import CompiledQuery, compile_query, evaluate
 from eleanor.typing import EleanorKwargs, StrPath
-from eleanor.util import NumberFormat, guard_is_instance, require_float
+from eleanor.util import guard_is_instance, require_float
 
 
 def _require_float(value: object, field_name: str) -> np.float64:
@@ -356,8 +424,8 @@ class Eq36Kernel(AbstractKernel):
 
             start_date = datetime.now()
             eq3_input_path = self.write_eq3_input(vs_point, data1, verbose=verbose)
-            _ = eq3(data1_filepath, eq3_input_path, timeout=settings.timeout)
-            eq3_results = self.read_eq3_output()
+            _ = eq3nr(data1_filepath, eq3_input_path, timeout=settings.timeout)
+            eq3_results = self.read_eq3_output("problem.3o")
             complete_date = datetime.now()
             eq3_results.start_date, eq3_results.complete_date = start_date, complete_date
 
@@ -365,10 +433,10 @@ class Eq36Kernel(AbstractKernel):
                 eq6_results: list[es.Point] = []
             else:
                 start_date = datetime.now()
-                pickup_lines = read_pickup_lines()
-                eq6_input_path = self.write_eq6_input(vs_point, pickup_lines=pickup_lines, verbose=verbose)
+                pickup = read_pickup_lines()
+                eq6_input_path = self.write_eq6_input(vs_point, pickup=pickup, verbose=verbose)
                 _ = eq6(data1_filepath, eq6_input_path, timeout=settings.timeout)
-                eq6_results = self.read_eq6_output(track_path=settings.track_path)
+                eq6_results = self.read_eq6_output("problem.6o", track_path=settings.track_path)
                 complete_date = datetime.now()
                 for point in eq6_results:
                     point.start_date, point.complete_date = start_date, complete_date
@@ -380,12 +448,13 @@ class Eq36Kernel(AbstractKernel):
                 points = list(filter(_matches_query(query), points))
 
             return points
-
         except EleanorError:
             raise
-        except Exception as e:
+        except Eq36Error as err:
+            raise EleanorKernelError(*err.args, code=err.code) from err
+        except Exception as err:
             msg = "an unexpected error occurred"
-            raise EleanorError(msg) from e
+            raise EleanorError(msg) from err
 
     def write_eq3_input(
         self,
@@ -399,7 +468,7 @@ class Eq36Kernel(AbstractKernel):
             raise EleanorKernelError(msg)
 
         settings = cast(Eq36Settings, vs_point.kernel.settings)
-        if not vs_point.has_species_constraint(settings.redox_species):
+        if settings.redox_species.lower() != "o2 line" and not vs_point.has_species_constraint(settings.redox_species):
             if settings.redox_species == "fO2" and vs_point.has_species_constraint("O2(g)"):
                 pass
             else:
@@ -413,73 +482,53 @@ class Eq36Kernel(AbstractKernel):
             with Path(file).open("w") as handle:
                 return self.write_eq3_input(vs_point, data1, file=handle, verbose=verbose)
 
-        # Write header
-        print(f"EQ3NR input file name= {Path(file.name).name}", file=file)
-        print("endit.", file=file)
-
-        # Write basis switches
-        print("* Special basis switches", file=file)
-        print(f"    nsbswt=   {len(settings.basis_map)}", file=file)
-        for old, new in settings.basis_map.items():
-            print(f"species= {old}", file=file)
-            print(f"  switch with= {new}", file=file)
-
-        # Write general settings
-        temp = NumberFormat.SCIENTIFIC.fmt(vs_point.temperature, precision=5)
-        press = NumberFormat.SCIENTIFIC.fmt(vs_point.pressure, precision=5)
-        charge_balance = settings.charge_balance
-
         if settings.redox_species in {"fO2", "O2(g)"}:
-            use_other_species = 0
-            fo2 = vs_point.get_species("O2(g)")
-            if fo2 is None:
+            log_fo2 = vs_point.get_species("O2(g)")
+            if log_fo2 is None:
                 msg = f"cannot find redox species {settings.redox_species!r}"
                 raise EleanorKernelError(msg)
-
-            value = NumberFormat.SCIENTIFIC.fmt(fo2.value, precision=5)
-            redox_species = "None"
+            redox = LogFO2(log_bars=log_fo2.value)
+        elif settings.redox_species == "pe":
+            pe = vs_point.get_species("pe")
+            if pe is None:
+                msg = f"cannot find redox species {settings.redox_species!r}"
+                raise EleanorKernelError(msg)
+            redox = Pe(value=pe.value)
+        elif settings.redox_species == "eh":
+            eh = vs_point.get_species("eh")
+            if eh is None:
+                msg = f"cannot find redox species {settings.redox_species!r}"
+                raise EleanorKernelError(msg)
+            redox = Eh(volts=eh.value)
+        elif settings.redox_species.lower() == "o2 line":
+            redox = O2Line()
         else:
-            use_other_species = 1
-            value = NumberFormat.SCIENTIFIC.fmt(np.float64(0), precision=5)
-            redox_species = settings.redox_species
+            redox = Couple(species=settings.redox_species)
 
-        print("* General", file=file)
-        print(f"     tempc=  {temp}", file=file)
-        print("    jpres3=   0", file=file)
-        print(f"     press=  {press}", file=file)
-        print("       rho=  1.00000E+00", file=file)
-        print("    itdsf3=   0", file=file)
-        print("    tdspkg=  0.00000E+00     tdspl=  0.00000E+00", file=file)
-        print("    iebal3=   1", file=file)
-        print(f"     uebal= {charge_balance}", file=file)
-        print(f"    irdxc3=   {use_other_species}", file=file)
-        print(f"    fo2lgi= {value}       ehi=  0.00000E+00", file=file)
-        print(f"       pei=  0.00000E+00    uredox= {redox_species}", file=file)
-
-        # Write species
-        print("* Aqueous basis species", file=file)
+        basis_species: list[BasisConstraint] = []
         h_plus = vs_point.get_species("H+")
         if h_plus is not None:
-            print(f"species= {h_plus.name}", file=file)
-            if h_plus.value < 0:
-                # This branch should always be taken, but you never know...
-                print(f"   jflgi= 16    covali= {NumberFormat.SCIENTIFIC.fmt(h_plus.value, precision=5)}", file=file)
-            else:
-                print(f"   jflgi= 16    covali=  {NumberFormat.SCIENTIFIC.fmt(h_plus.value, precision=5)}", file=file)
+            basis_species.append(
+                BasisConstraint(
+                    species="H+",
+                    constraint=Valued(
+                        kind=ValueConstraint.LOG_ACTIVITY,
+                        value=h_plus.value,
+                    ),
+                )
+            )
 
         for element in vs_point.elements:
-            value = NumberFormat.SCIENTIFIC.fmt(10**element.log_molality, precision=5)
-
-            basis_species = data1.get_strict_basis_species(element.name)
-            if basis_species is None:
+            species = data1.get_strict_basis_species(element.name)
+            if species is None:
                 msg = f"no basis species found for {element.name}"
                 raise Exception(msg)
 
-            if basis_species.name in settings.basis_map:
-                basis_species_name = basis_species.name
+            if species.name in settings.basis_map:
+                basis_species_name = species.name
                 switched_basis_species_name = settings.basis_map[basis_species_name]
-                basis_species = data1.aqueous_species.get(switched_basis_species_name)
-                if basis_species is None:
+                species = data1.aqueous_species.get(switched_basis_species_name)
+                if species is None:
                     msg = (
                         f"cannot find aqueous species {switched_basis_species_name!r} "
                         + f"for basis switch on {basis_species_name!r} "
@@ -487,57 +536,66 @@ class Eq36Kernel(AbstractKernel):
                     )
                     raise Exception(msg)
 
-            print(f"species= {basis_species.name}", file=file)
-            print(f"   jflgi=  0    covali=  {value}", file=file)
-        print("endit.", file=file)
+            basis_species.append(
+                BasisConstraint(
+                    species=species.name,
+                    constraint=Valued(
+                        kind=ValueConstraint.MOLALITY,
+                        value=10**element.log_molality,
+                    ),
+                )
+            )
 
-        # Write ion exchangers
-        print("* Ion exchangers", file=file)
-        print("    qgexsh=        F", file=file)
-        print("       net=   0", file=file)
-        print("* Ion exchanger compositions", file=file)
-        print("      neti=   0", file=file)
+        alter_suppress = tuple(Suppress(species=x.name) for x in vs_point.suppressions if x.name is not None)
 
-        # Write solid solution compositions
-        print("* Solid solution compositions", file=file)
-        print("      nxti=   0", file=file)
+        problem = Eq3Problem(
+            title=f"{Path(file.name).name}",
+            special_basis_switches=tuple(
+                BasisSwitch(original=old, replacement=new) for old, new in settings.basis_map.items()
+            ),
+            temperature=vs_point.temperature,
+            pressure=DataFileCurve(),
+            electrical_balance=BalanceOn(species=settings.charge_balance),
+            redox=redox,
+            basis_species=tuple(basis_species),
+            alter_suppress=alter_suppress,
+            model_options=Eq3ModelOptions(
+                advanced_pickup=Eq3AdvancedPickup(settings.eq3_config.iopt_19),
+                auto_basis_switching=Toggle(settings.eq3_config.iopt_11),
+                pickup_file=PickupFile.WRITE,
+                solid_solutions=SolidSolutions(settings.eq3_config.iopt_4),
+            ),
+            activity_options=ActivityOptions(
+                model=ActivityModel(settings.model),
+                ph_scale=PhScale(settings.eq3_config.iopg_2),
+            ),
+            print_options=PrintOptions(
+                activity_ratios=PrintActivityRatios(settings.eq3_config.iopr_5),
+                concentrations=PrintConcentrations(settings.eq3_config.iopr_4),
+                fugacities=settings.eq3_config.iopr_8 == IOPR_8.PRINT_FUGACITIES,
+                hard_core_diameters=bool(settings.eq3_config.iopr_3),
+                mass_balance_percentages=PrintMassBalances(settings.eq3_config.iopr_6),
+                mean_activity_coefficients=bool(settings.eq3_config.iopr_9),
+                pickup_format=PickupFormat.SAME_AS_INPUT,
+                pitzer_coefficients=PrintPitzer(settings.eq3_config.iopr_10),
+                reactions=PrintReactions(settings.eq3_config.iopr_2),
+                saturation_indices=PrintSaturation(settings.eq3_config.iopr_7),
+                species=bool(settings.eq3_config.iopr_1),
+            ),
+            debug_options=Eq3DebugOptions(),
+            numerics=Eq3Numerics(),
+            aqueous_scale_factor=vs_point.water_mass,
+        )
 
-        # Write suppressions
-        suppressed = [x.name for x in filter(lambda x: x.name is not None, vs_point.suppressions)]
-        print("* Alter/suppress options", file=file)
-        print(f"     nxmod=   {len(suppressed)}", file=file)
-        for species in suppressed:
-            print(f"   species= {species}", file=file)
-            print("    option= -1              xlkmod=  0.00000E+00", file=file)
-
-        # Write switches
-        self.write_switch_grid(file, settings.eq3_config, verbose=verbose)
-
-        # Write numeric parameters
-        print("* Numerical parameters", file=file)
-        print("     tolbt=  0.00000E+00     toldl=  0.00000E+00", file=file)
-        print("    itermx=   0", file=file)
-
-        # Write ordinary basis switches
-        print("* Ordinary basis switches", file=file)
-        print("    nobswt=   0", file=file)
-
-        # Write saturation tolerance
-        print("* Saturation flag tolerance", file=file)
-        print("    tolspf=  0.00000E+00", file=file)
-
-        # Write aqueous phase scale factor (the mass of water, default: 1kg)
-        scamas = NumberFormat.SCIENTIFIC.fmt(vs_point.water_mass, precision=5)
-        print("* Aqueous phase scale factor", file=file)
-        print(f"    scamas=  {scamas}", file=file)
+        dump_eq3(Eq3Input(problems=(problem,)), file)
 
         return file.name
 
     def write_eq6_input(
         self,
         vs_point: vs.Point,
+        pickup: RawBottomHalf,
         file: StrPath | TextIO | None = None,
-        pickup_lines: list[str] | None = None,
         verbose: bool = False,
     ) -> str:
         settings = cast(Eq36Settings, vs_point.kernel.settings)
@@ -545,7 +603,7 @@ class Eq36Kernel(AbstractKernel):
             msg = "no eq6_config provided"
             raise ValueError(msg)
 
-        if not vs_point.has_species_constraint(settings.redox_species):
+        if settings.redox_species.lower() != "o2 line" and not vs_point.has_species_constraint(settings.redox_species):
             if settings.redox_species == "fO2" and vs_point.has_species_constraint("O2(g)"):
                 pass
             else:
@@ -557,179 +615,102 @@ class Eq36Kernel(AbstractKernel):
 
         if isinstance(file, (str, Path)):
             with Path(file).open("w") as handle:
-                return self.write_eq6_input(vs_point, file=handle, pickup_lines=pickup_lines, verbose=verbose)
+                return self.write_eq6_input(vs_point, file=handle, pickup=pickup, verbose=verbose)
 
-        # Write Header
-        jtemp = settings.eq6_config.jtemp
-        ttk1 = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.ttk1, precision=5)
-        ttk2 = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.ttk2, precision=5)
+        match settings.eq6_config.jtemp:
+            case JTEMP.CONSTANT_T:
+                temperature = ConstantTemperature(celsius=vs_point.temperature)
+            case JTEMP.LINEAR_WITH_XI:
+                temperature = TemperatureLinearInXi(base=vs_point.temperature, derivative=settings.eq6_config.ttk1)
+            case JTEMP.LINEAR_WITH_TIME:
+                temperature = TemperatureLinearInTime(base=vs_point.temperature, derivative=settings.eq6_config.ttk1)
+            case JTEMP.FLUID_MIXING:
+                temperature = FluidMixingTemperature(
+                    fluid1=vs_point.temperature,
+                    fluid2=settings.eq6_config.ttk2,
+                    mass_ratio_factor=settings.eq6_config.ttk1,
+                )
 
-        temp = NumberFormat.SCIENTIFIC.fmt(vs_point.temperature, precision=5)
-
-        nrct = vs_point.reactant_count() - len(vs_point.fixed_gas_reactants)
-
-        print(f"EQ3NR input file name= {Path(file.name).name}", file=file)
-        print("endit.", file=file)
-        print(f"     jtemp=  {jtemp}", file=file)
-        print(f"    tempcb=  {temp}", file=file)
-        print(f"      ttk1={ttk1: >13}      ttk2={ttk2: >13}", file=file)
-        print("    jpress=  0", file=file)
-        print("    pressb=  0.00000E+00", file=file)
-        print("      ptk1=  0.00000E+00      ptk2=  0.00000E+00", file=file)
-        print(f"      nrct={nrct: >3}", file=file)
-
-        # Write Mineral Reactants
-        for mr in vs_point.mineral_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**mr.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(mr.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant= {mr.name}", file=file)
-            print("     jcode=  0               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1", file=file)
-            print(f"       rk1={rk1: >13}       rk2=  0.00000E+00       rk3=  0.00000E+00", file=file)
-
-        # Write Solid Solution Reactants
-        for ssr in vs_point.solid_solution_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**ssr.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(ssr.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant= {ssr.name}", file=file)
-            print("     jcode=  1               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-
-            for end_member in ssr.end_members:
-                name, fraction = end_member.name, end_member.fraction
-                frac = NumberFormat.SCIENTIFIC.fmt(fraction, precision=5)
-                print(f"   {name: <28}{frac}", file=file)
-
-            print("   endit.", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1", file=file)
-            print(f"       rk1={rk1: >13}       rk2=  0.00000E+00       rk3=  0.00000E+00", file=file)
-
-        # Write Special Reactants
-        for sr in vs_point.special_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**sr.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(sr.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant=  {sr.name}", file=file)
-            print("     jcode=  2               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-            print("     vreac=  0.00000E+00", file=file)
-
-            for component in sr.composition:
-                element, count = component.element, component.count
-                c = NumberFormat.SCIENTIFIC.fmt(np.float64(count), precision=5)
-                print(f"   {element: <2}          {c}", file=file)
-
-            print("   endit.", file=file)
-            print("* Reaction", file=file)
-            print("   endit.", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1                nrk2=  0", file=file)
-            print(f"      rkb1={rk1: >13}      rkb2=  0.00000E+00      rkb3=  0.00000E+00", file=file)
-
-        # Write Element Reactants
-        for er in vs_point.element_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**er.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(er.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant=  {er.name}", file=file)
-            print("     jcode=  2               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-            print("     vreac=  0.00000E+00", file=file)
-            print(f"   {er.name: <2}          1.00000E+00", file=file)
-            print("   endit.", file=file)
-            print("* Reaction", file=file)
-            print("   endit.", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1                nrk2=  0", file=file)
-            print(f"      rkb1={rk1: >13}      rkb2=  0.00000E+00      rkb3=  0.00000E+00", file=file)
-
-        # Write Aqueous Species Reactants
-        for ar in vs_point.aqueous_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**ar.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(ar.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant= {ar.name}", file=file)
-            print("     jcode=  3               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1", file=file)
-            print(f"       rk1={rk1: >13}       rk2=  0.00000E+00       rk3=  0.00000E+00", file=file)
-
-        # Write Gas Reactants
-        for gr in vs_point.gas_reactants:
-            morr = NumberFormat.SCIENTIFIC.fmt(10**gr.log_moles, precision=5)
-            rk1 = NumberFormat.SCIENTIFIC.fmt(gr.titration_rate, precision=5)
-
-            print("*-----------------------------------------------------------------------------", file=file)
-            print(f"  reactant= {gr.name}", file=file)
-            print("     jcode=  4               jreac=  0", file=file)
-            print(f"      morr={morr: >13}      modr=  0.00000E+00", file=file)
-            print("       nsk=  0               sfcar=  0.00000E+00    ssfcar=  0.00000E+00", file=file)
-            print("      fkrc=  0.00000E+00", file=file)
-            print("      nrk1=  1", file=file)
-            print(f"       rk1={rk1: >13}       rk2=  0.00000E+00       rk3=  0.00000E+00", file=file)
-
-        # Write limits
-        xi_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.xi_min, precision=5)
-        time_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.time_min, precision=5)
-        ph_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.ph_min, precision=5)
-        eh_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.eh_min, precision=5)
-        log_fo2_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.log_fo2_min, precision=5)
-        aw_min = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.aw_min, precision=5)
-
-        xi_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.xi_max, precision=5)
-        time_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.time_max, precision=5)
-        ph_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.ph_max, precision=5)
-        eh_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.eh_max, precision=5)
-        log_fo2_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.log_fo2_max, precision=5)
-        aw_max = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.aw_max, precision=5)
-
-        xi_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.xi_print_interval, precision=5)
-        log_xi_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.log_xi_print_interval, precision=5)
-        time_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.time_print_interval, precision=5)
-        log_time_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.log_time_print_interval, precision=5)
-        ph_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.ph_print_interval, precision=5)
-        eh_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.eh_print_interval, precision=5)
-        log_fo2_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.log_fo2_print_interval, precision=5)
-        aw_print_interval = NumberFormat.SCIENTIFIC.fmt(settings.eq6_config.aw_print_interval, precision=5)
-        steps_print_interval = settings.eq6_config.steps_print_interval
-
-        print("*-----------------------------------------------------------------------------", file=file)
-        print(f"    xistti={xi_min: >13}    ximaxi={xi_max: >13}", file=file)
-        print(f"    tistti={time_min: >13}    timmxi={time_max: >13}", file=file)
-        print(f"    phmini={ph_min: >13}    phmaxi={ph_max: >13}", file=file)
-        print(f"    ehmini={eh_min: >13}    ehmaxi={eh_max: >13}", file=file)
-        print(f"    o2mini={log_fo2_min: >13}    o2maxi={log_fo2_max: >13}", file=file)
-        print(f"    awmini={aw_min: >13}    awmaxi={aw_max: >13}", file=file)
-        print("    kstpmx=        10000", file=file)
-        print(f"    dlxprn={xi_print_interval: >13}    dlxprl={log_xi_print_interval: >13}", file=file)
-        print(f"    dltprn={time_print_interval: >13}    dltprl={log_time_print_interval: >13}", file=file)
-        print(f"    dlhprn={ph_print_interval: >13}    dleprn={eh_print_interval: >13}", file=file)
-        print(f"    dloprn={log_fo2_print_interval: >13}    dlaprn={aw_print_interval: >13}", file=file)
-        print(f"    ksppmx={steps_print_interval: >13}", file=file)
-        print("    dlxplo=  1.00000E+38    dlxpll=  1.00000E+38", file=file)
-        print("    dltplo=  1.00000E+38    dltpll=  1.00000E+38", file=file)
-        print("    dlhplo=  1.00000E+38    dleplo=  1.00000E+38", file=file)
-        print("    dloplo=  1.00000E+38    dlaplo=  1.00000E+38", file=file)
-        print("    ksplmx=        10000", file=file)
-
-        # Write the switch grid
-        self.write_switch_grid(file, settings.eq6_config, verbose=verbose)
+        reactants: list[Reactant] = []
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=PureMineral(),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.mineral_reactants
+        )
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=SolidSolutionReactant(
+                    end_members=tuple(
+                        ComponentFraction(
+                            name=em.name,
+                            fraction=em.fraction,
+                        )
+                        for em in r.end_members
+                    )
+                ),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.solid_solution_reactants
+        )
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=SpecialReactant(
+                    molar_volume=0.0,
+                    composition=tuple(
+                        ElementAmount(
+                            element=e.element,
+                            moles=e.count,
+                        )
+                        for e in r.composition
+                    ),
+                ),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.special_reactants
+        )
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=SpecialReactant(
+                    molar_volume=0.0,
+                    composition=(
+                        ElementAmount(
+                            element=r.name,
+                            moles=1.0,
+                        ),
+                    ),
+                ),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.element_reactants
+        )
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=AqueousSpeciesReactant(),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.aqueous_reactants
+        )
+        reactants.extend(
+            Reactant(
+                name=r.name,
+                kind=GasReactant(),
+                moles_remaining=10**r.log_moles,
+                forward_rate=Relative(rate=r.titration_rate),
+            )
+            for r in vs_point.gas_reactants
+        )
 
         # Write mineral suppressions
         exceptions: list[vs.SuppressionException] = []
@@ -755,96 +736,458 @@ class Eq36Kernel(AbstractKernel):
                 msg = f"unsupported suppression type {suppression.type}"
                 raise EleanorKernelError(msg)
 
-        if suppress_all_minerals:
-            print("     nxopt=  1", file=file)
-            print("    option= All", file=file)
-        else:
-            print("     nxopt=  0", file=file)
+        fixed_fugacities = tuple(
+            FixedFugacity(
+                gas=r.name,
+                moles_to_add=10**r.log_moles,
+                log_fugacity=r.log_fugacity,
+            )
+            for r in vs_point.fixed_gas_reactants
+        )
 
-        if exceptions:
-            print(f"    nxopex={len(exceptions): >3}", file=file)
-            for species in exceptions:
-                print(f"   species= {species.name}", file=file)
-        elif suppress_all_minerals:
-            print(f"    nxopex={len(exceptions): >3}", file=file)
+        problem = Eq6Problem(
+            title=f"{Path(file.name).name}",
+            temperature=temperature,
+            bottom_half=pickup,
+            pressure=DataFileCurve(),
+            reactants=tuple(reactants),
+            fixed_fugacities=fixed_fugacities,
+            subset_suppressions=(SuppressAll(),) if suppress_all_minerals else (),
+            suppression_exceptions=tuple(e.name for e in exceptions),
+            run=RunParameters(
+                aw_min=settings.eq6_config.aw_min,
+                aw_max=settings.eq6_config.aw_max,
+                eh_min=settings.eq6_config.eh_min,
+                eh_max=settings.eq6_config.eh_max,
+                log_fo2_min=settings.eq6_config.log_fo2_min,
+                log_fo2_max=settings.eq6_config.log_fo2_max,
+                ph_min=settings.eq6_config.ph_min,
+                ph_max=settings.eq6_config.ph_max,
+                time_start=settings.eq6_config.time_min,
+                time_max=settings.eq6_config.time_max,
+                xi_start=settings.eq6_config.xi_min,
+                xi_max=settings.eq6_config.xi_max,
+                max_steps=10000,
+            ),
+            print_intervals=Intervals(
+                aw=settings.eq6_config.aw_print_interval,
+                eh=settings.eq6_config.eh_print_interval,
+                log_fo2=settings.eq6_config.log_fo2_print_interval,
+                log_time=settings.eq6_config.log_time_print_interval,
+                log_xi=settings.eq6_config.log_xi_print_interval,
+                ph=settings.eq6_config.ph_print_interval,
+                time=settings.eq6_config.time_print_interval,
+                xi=settings.eq6_config.xi_print_interval,
+                steps=settings.eq6_config.steps_print_interval,
+            ),
+            plot_intervals=Intervals(steps=10000),
+            model_options=Eq6ModelOptions(
+                advanced_pickup=Eq6AdvancedPickup(settings.eq6_config.iopt_20),
+                auto_basis_switching=Toggle(settings.eq6_config.iopt_11),
+                auto_basis_switching_after_nr=Toggle(settings.eq6_config.iopt_12),
+                backup_file=BackupFile(settings.eq6_config.iopt_16),
+                calculational_mode=CalculationalMode(settings.eq6_config.iopt_13),
+                clear_es_end=bool(settings.eq6_config.iopt_7),
+                clear_es_initial=bool(settings.eq6_config.iopt_6),
+                clear_es_input=bool(settings.eq6_config.iopt_5),
+                clear_prs_end=bool(settings.eq6_config.iopt_10),
+                clear_prs_input=bool(settings.eq6_config.iopt_9),
+                corrector_mode=CorrectorMode(settings.eq6_config.iopt_14),
+                kinetic_mode=KineticMode(settings.eq6_config.iopt_2),
+                phase_boundaries=PhaseBoundarySearch(settings.eq6_config.iopt_3),
+                physical_system=PhysicalSystem(settings.eq6_config.iopt_1),
+                pickup_file=PickupFile(settings.eq6_config.iopt_17),
+                solid_solutions=SolidSolutions(settings.eq6_config.iopt_4),
+                suppress_redox=bool(settings.eq6_config.iopt_15),
+                tab_file=TabFile(settings.eq6_config.iopt_18),
+            ),
+            print_options=PrintOptions(
+                activity_ratios=PrintActivityRatios(settings.eq6_config.iopr_5),
+                concentrations=PrintConcentrations(settings.eq6_config.iopr_4),
+                fugacities=settings.eq6_config.iopr_8 == IOPR_8.PRINT_FUGACITIES,
+                hard_core_diameters=bool(settings.eq6_config.iopr_3),
+                mass_balance_percentages=PrintMassBalances(settings.eq6_config.iopr_6),
+                mean_activity_coefficients=bool(settings.eq6_config.iopr_9),
+                pickup_format=PickupFormat.SAME_AS_INPUT,
+                pitzer_coefficients=PrintPitzer(settings.eq6_config.iopr_10),
+                reactions=PrintReactions(settings.eq6_config.iopr_2),
+                saturation_indices=PrintSaturation(settings.eq6_config.iopr_7),
+                species=bool(settings.eq6_config.iopr_1),
+            ),
+            debug_options=Eq6DebugOptions(),
+            numerics=Eq6Numerics(),
+        )
 
-        # Write fixed gases
-        print(f"      nffg={len(vs_point.fixed_gas_reactants): >3}", file=file)
-        for fgr in vs_point.fixed_gas_reactants:
-            moffg = NumberFormat.SCIENTIFIC.fmt(10**fgr.log_moles, precision=5)
-            xlkffg = NumberFormat.SCIENTIFIC.fmt(fgr.log_fugacity, precision=5)
-
-            print(f"   species= {fgr.name}", file=file)
-            print(f"     moffg={moffg: >13}    xlkffg={xlkffg: >13}", file=file)
-
-        # Write the rest
-        print("    nordmx=   6", file=file)
-        print("     tolbt=  0.00000E+00     toldl=  0.00000E+00", file=file)
-        print("    itermx=   0", file=file)
-        print("    tolxsf=  0.00000E+00", file=file)
-        print("    tolsat=  0.00000E+00", file=file)
-        print("    ntrymx=   0", file=file)
-        print("    dlxmx0=  0.00000E+00", file=file)
-        print("    dlxdmp=  0.00000E+00", file=file)
-        print("*-----------------------------------------------------------------------------", file=file)
-
-        if pickup_lines is not None:
-            # These lines already include a newline, so we cannot use `print`
-            for line in pickup_lines:
-                _ = file.write(line)
+        dump_eq6(Eq6Input(problems=(problem,)), file)
 
         return file.name
 
-    def write_switch_grid(self, file: TextIO, c: Eq3Settings | Eq6Settings, verbose: bool = False) -> None:
-        if isinstance(c, Eq3Settings) and verbose:
-            c = c.make_verbose()
+    @staticmethod
+    def read_eq3_output(file: StrPath | io.TextIOWrapper) -> es.Point:
+        try:
+            result = parse_eq3(file).problems[0].steps[0]
+        except ParserError as err:
+            raise EleanorKernelError(*err.args, code=91) from err
 
-        print("*               1    2    3    4    5    6    7    8    9   10", file=file)
-        print(
-            "  iopt1-10= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iopt[:10]),
-            file=file,
-        )
-        print(
-            " iopt11-20= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iopt[10:]),
-            file=file,
-        )
-        if isinstance(c, Eq3Settings):
-            line = "  iopg1-10= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(
-                *c.iopg[:10],
-            )
-            print(line, file=file)
+        if isinstance(result, ReportedError):
+            raise EleanorKernelError(result.msg, code=RunCode.EQ3_ERROR)
 
-            line = " iopg11-20= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(
-                *c.iopg[10:],
-            )
-            print(line, file=file)
-        print(
-            "  iopr1-10= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iopr[:10]),
-            file=file,
-        )
-        print(
-            " iopr11-20= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iopr[10:]),
-            file=file,
-        )
-        print(
-            "  iodb1-10= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iodb[:10]),
-            file=file,
-        )
-        print(
-            " iodb11-20= {: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}{: >5}".format(*c.iodb[10:]),
-            file=file,
+        if result.redox_properties is None or len(result.redox_properties) == 0:
+            msg = "eq3 output has no redox properties"
+            raise EleanorKernelError(msg)
+        ph_scale, *_ = [r for r in result.redox_properties if r.scale.startswith("NBS")] or [result.redox_properties[0]]
+
+        if result.oxygen_fugacity is None:
+            msg = "eq3 output has no oxygen fugacity"
+            raise EleanorKernelError(msg)
+
+        custom_properties: dict[str, np.float64] = {
+            "mole_fraction_water": np.float64(result.aqueous_properties.mole_fraction_water),
+            "log_gamma_water": np.float64(result.aqueous_properties.log_activity_coefficient_water),
+            "log_stoichiometric_ionic_strength": safe_log10(result.aqueous_properties.stoichiometric_ionic_strength),
+            "ionic_asymmetry": np.float64(result.aqueous_properties.ionic_asymmetry),
+            "stoichiometric_ionic_asymmetry": np.float64(result.aqueous_properties.stoichiometric_ionic_asymmetry),
+            "osmotic_coefficient": np.float64(result.aqueous_properties.osmotic_coefficient),
+            "stoichiometric_osmotic_coefficient": np.float64(
+                result.aqueous_properties.stoichiometric_osmotic_coefficient
+            ),
+            "log_sum_molalities": safe_log10(result.aqueous_properties.sum_of_molalities),
+            "log_sum_stoichiometric_molalities": safe_log10(result.aqueous_properties.sum_of_stoichiometric_molalities),
+            "solute_fraction": np.float64(result.aqueous_properties.solute_fraction),
+            "solvent_fraction": np.float64(result.aqueous_properties.solvent_fraction),
+            "charge_imbalance": np.float64(result.electrical_balance_totals.charge_imbalance),
+            "anions": np.float64(result.electrical_balance_totals.anions),
+            "cations": np.float64(result.electrical_balance_totals.cations),
+            "total_charge": np.float64(result.electrical_balance_totals.total_charge),
+            "mean_charge": np.float64(result.electrical_balance_totals.mean_charge),
+        }
+
+        if ph_scale.pe is not None:
+            custom_properties["pe"] = np.float64(ph_scale.pe)
+        if ph_scale.Ah is not None:
+            custom_properties["Ah"] = np.float64(ph_scale.Ah)
+        if result.pch is not None:
+            custom_properties["pcH"] = np.float64(result.pch)
+        if result.phcl is not None:
+            custom_properties["pHCl"] = np.float64(result.phcl)
+        if result.aqueous_properties.volumetric_properties is not None:
+            custom_properties["solution_volume"] = np.float64(result.aqueous_properties.volumetric_properties.volume)
+        if result.extended_alkalinity is not None:
+            custom_properties["extended_alkalinity"] = np.float64(result.extended_alkalinity.eq_per_kg_h2o)
+
+        return es.Point(
+            stage="eq3",
+            temperature=np.float64(result.conditions.temperature),
+            pressure=np.float64(result.conditions.pressure),
+            ph=np.float64(ph_scale.ph),
+            log_fo2=np.float64(result.oxygen_fugacity.log_fo2),
+            eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
+            log_activity_water=np.float64(result.aqueous_properties.log_activity_water),
+            log_ionic_strength=safe_log10(result.aqueous_properties.ionic_strength),
+            solute_mass=np.float64(result.aqueous_properties.solute_mass),
+            solvent_mass=np.float64(result.aqueous_properties.solvent_mass),
+            solution_mass=np.float64(result.aqueous_properties.solution_mass),
+            tds=np.float64(result.aqueous_properties.tds_mg_kg),
+            elements=[
+                Element(
+                    name=e.name,
+                    log_molality=safe_log10(e.molality),
+                    mass_fraction=1e-6 * np.float64(e.mass_fraction),
+                )
+                for e in result.elemental_composition
+            ],
+            aqueous_species=[
+                AqueousSpecies(
+                    name=s.name,
+                    log_molality=np.float64(s.log_molality),
+                    log_activity=np.float64(s.log_activity),
+                    log_gamma=np.float64(s.log_gamma),
+                )
+                for s in result.aqueous_species
+            ],
+            pure_solids=[
+                PureSolid(
+                    name=s.name,
+                    log_qk=np.float64(s.log_qk),
+                    affinity=np.float64(s.affinity),
+                )
+                for s in result.pure_solid_saturation_states or []
+                if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+            ],
+            solid_solutions=[
+                SolidSolution(
+                    name=s.name,
+                    log_qk=np.float64(s.log_qk),
+                    affinity=np.float64(s.affinity),
+                    end_members=[
+                        EndMember(
+                            name=em.name,
+                            log_qk=np.float64(em.log_qk),
+                            affinity=np.float64(em.affinity),
+                        )
+                        for em in s.end_members
+                        if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
+                    ],
+                )
+                for s in result.hypothetical_solid_solution_saturation_states or []
+                if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+            ],
+            gases=[
+                Gas(
+                    name=g.name,
+                    log_fugacity=np.float64(g.log_fugacity),
+                )
+                for g in result.fugacities or []
+            ],
+            redox_reactions=[
+                RedoxReaction(
+                    couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
+                    eh=np.float64(r.Eh),
+                    pe=np.float64(r.pe),
+                    log_fo2=np.float64(r.log_fo2),
+                    ah=np.float64(r.Ah),
+                )
+                for r in result.redox_reactions
+            ],
+            custom_properties=cast("dict[str, object]", custom_properties),
         )
 
     @staticmethod
-    def read_eq3_output(file: StrPath | io.TextIOWrapper | None = None) -> es.Point:
-        parser = OutputParser3(file=file).parse()
-        assert parser.point is not None
-        return parser.point
+    def read_eq6_output(file: StrPath | io.TextIOWrapper, track_path: bool = False) -> list[es.Point]:
+        try:
+            steps = parse_eq6(file).problems[0].steps
+        except ParserError as err:
+            raise EleanorKernelError(*err.args, code=91) from err
 
-    @staticmethod
-    def read_eq6_output(file: StrPath | io.TextIOWrapper | None = None, track_path: bool = False) -> list[es.Point]:
-        path = OutputParser6(file=file).parse().path
-        return path if track_path else path[-1:]
+        if track_path:
+            return [convert_step(step) for step in steps]
+        return [convert_step(steps[-1])]
 
 
-_ = AbstractKernel.register(Eq36Kernel)
+def selected_phase_summary(step: Eq6Step) -> list[SolidPhase]:
+    return step.summary_of_solid_phases_es or step.summary_of_solid_phases_es_prs or []
+
+
+def pure_solids_from_step(step: Eq6Step) -> list[PureSolid]:
+    pure_solids: dict[str, PureSolid] = {
+        s.name: PureSolid(
+            name=s.name,
+            log_qk=np.float64(s.log_qk),
+            affinity=np.float64(s.affinity),
+            log_moles=np.float64("-inf"),
+            log_mass=np.float64("-inf"),
+            log_volume=np.float64("-inf"),
+        )
+        for s in step.pure_solid_saturation_states or []
+    }
+
+    try:
+        for phase in selected_phase_summary(step):
+            if phase.name.startswith("fix_f"):
+                pure_solids[phase.name] = PureSolid(
+                    name=phase.name,
+                    log_qk=np.float64(0.0),
+                    affinity=np.float64(0.0),
+                    log_moles=np.float64("-inf"),
+                    log_mass=np.float64("-inf"),
+                    log_volume=np.float64("-inf"),
+                )
+
+            if not phase.end_members:
+                pure_solids[phase.name].log_moles = np.float64(phase.log_moles)
+                pure_solids[phase.name].log_mass = safe_log10(phase.mass)
+                pure_solids[phase.name].log_volume = safe_log10(phase.volume)
+    except KeyError as err:
+        name = err.args[0]
+        msg = f"failed to get pure solids from eq6 step: {name!r} appears in phase summary but not saturation states"
+        raise EleanorKernelError(msg) from err
+
+    return [s for s in pure_solids.values() if not np.isnan(s.log_qk) and not np.isnan(s.affinity)]
+
+
+def solid_solutions_from_step(step: Eq6Step) -> list[SolidSolution]:
+    solid_solutions: dict[str, SolidSolution] = {
+        s.name: SolidSolution(
+            name=s.name,
+            log_qk=np.float64(s.log_qk),
+            affinity=np.float64(s.affinity),
+            log_moles=np.float64("-inf"),
+            log_mass=np.float64("-inf"),
+            log_volume=np.float64("-inf"),
+            end_members=[],
+        )
+        for s in step.solid_solution_saturation_states or []
+    }
+
+    end_members: dict[str, dict[str, EndMember]] = {
+        s.name: {
+            em.name: EndMember(
+                name=em.name,
+                log_qk=np.float64(em.log_qk),
+                affinity=np.float64(em.affinity),
+                log_moles=np.float64(-np.inf),
+                log_mass=np.float64(-np.inf),
+                log_volume=np.float64(-np.inf),
+            )
+            for em in s.end_members
+        }
+        for s in step.solid_solution_product_phases or []
+    }
+
+    try:
+        for phase in selected_phase_summary(step):
+            if phase.end_members:
+                solid_solutions[phase.name].log_moles = np.float64(phase.log_moles)
+                solid_solutions[phase.name].log_mass = safe_log10(phase.mass)
+                solid_solutions[phase.name].log_volume = safe_log10(phase.volume)
+                for em in phase.end_members:
+                    end_members[phase.name][em.name].log_moles = np.float64(em.log_moles)
+                    end_members[phase.name][em.name].log_mass = safe_log10(em.mass)
+                    end_members[phase.name][em.name].log_volume = safe_log10(em.volume)
+                solid_solutions[phase.name].end_members = [
+                    em
+                    for em in end_members[phase.name].values()
+                    if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
+                ]
+    except KeyError as err:
+        name = err.args[0]
+        msg = f"failed to get solid solutions from eq6 step: {name!r} appears in phase summary but not product phases"
+        raise EleanorKernelError(msg) from err
+
+    return [s for s in solid_solutions.values() if not np.isnan(s.log_qk) and not np.isnan(s.affinity)]
+
+
+def convert_step(step: Eq6Step | ReportedError) -> es.Point:
+    if isinstance(step, ReportedError):
+        raise EleanorKernelError(step.msg, code=RunCode.EQ6_ERROR)
+
+    if step.redox_properties is None or len(step.redox_properties) == 0:
+        msg = "eq6 output has no redox properties"
+        raise EleanorKernelError(msg)
+    ph_scale, *_ = [r for r in step.redox_properties if r.scale.startswith("NBS")] or [step.redox_properties[0]]
+
+    if step.oxygen_fugacity is None:
+        msg = "eq6 output has no oxygen fugacity"
+        raise EleanorKernelError(msg)
+
+    if step.aqueous_properties is None:
+        msg = "eq6 output has no aqueous properties"
+        raise EleanorKernelError(msg)
+
+    custom_properties: dict[str, np.float64] = {
+        "mole_fraction_water": np.float64(step.aqueous_properties.mole_fraction_water),
+        "log_gamma_water": np.float64(step.aqueous_properties.log_activity_coefficient_water),
+        "log_stoichiometric_ionic_strength": safe_log10(step.aqueous_properties.stoichiometric_ionic_strength),
+        "ionic_asymmetry": np.float64(step.aqueous_properties.ionic_asymmetry),
+        "stoichiometric_ionic_asymmetry": np.float64(step.aqueous_properties.stoichiometric_ionic_asymmetry),
+        "osmotic_coefficient": np.float64(step.aqueous_properties.osmotic_coefficient),
+        "stoichiometric_osmotic_coefficient": np.float64(step.aqueous_properties.stoichiometric_osmotic_coefficient),
+        "log_sum_molalities": safe_log10(step.aqueous_properties.sum_of_molalities),
+        "log_sum_stoichiometric_molalities": safe_log10(step.aqueous_properties.sum_of_stoichiometric_molalities),
+        "solute_fraction": np.float64(step.aqueous_properties.solute_fraction),
+        "solvent_fraction": np.float64(step.aqueous_properties.solvent_fraction),
+    }
+
+    if ph_scale.pe is not None:
+        custom_properties["pe"] = np.float64(ph_scale.pe)
+    if ph_scale.Ah is not None:
+        custom_properties["Ah"] = np.float64(ph_scale.Ah)
+    if step.pch is not None:
+        custom_properties["pcH"] = np.float64(step.pch)
+    if step.phcl is not None:
+        custom_properties["pHCl"] = np.float64(step.phcl)
+    if step.solid_mass_balance is not None:
+        custom_properties["solid_mass_created"] = np.float64(step.solid_mass_balance.mass_created)
+        custom_properties["solid_mass_destroyed"] = np.float64(step.solid_mass_balance.mass_destroyed)
+        custom_properties["solid_mass_change"] = np.float64(step.solid_mass_balance.mass_change)
+        custom_properties["solid_volume_created"] = np.float64(step.solid_mass_balance.volume_created)
+        custom_properties["solid_volume_destroyed"] = np.float64(step.solid_mass_balance.volume_destroyed)
+        custom_properties["solid_volume_change"] = np.float64(step.solid_mass_balance.volume_change)
+    if step.aqueous_solution_charge_balance is not None:
+        custom_properties["actual_charge_imbalance"] = np.float64(
+            step.aqueous_solution_charge_balance.actual_charge_imbalance_eq
+        )
+        custom_properties["expected_charge_imbalance"] = np.float64(
+            step.aqueous_solution_charge_balance.expected_charge_imbalance_eq
+        )
+        custom_properties["charge_discrepancy"] = np.float64(step.aqueous_solution_charge_balance.charge_discrepancy_eq)
+        custom_properties["sigma"] = np.float64(step.aqueous_solution_charge_balance.sigma_equivalents_eq)
+        custom_properties["relative_charge_discrepancy"] = np.float64(
+            step.aqueous_solution_charge_balance.relative_charge_discrepancy
+        )
+    if step.extended_alkalinity is not None:
+        custom_properties["extended_alkalinity"] = np.float64(step.extended_alkalinity.eq_per_kg_h2o)
+    if step.aqueous_properties.volumetric_properties is not None:
+        custom_properties["solution_volume"] = np.float64(step.aqueous_properties.volumetric_properties.volume)
+
+    # DGM: This is a temporary placeholder. The new parsers do not parse overall
+    #      affinity, so we are explicitly setting to avoid KeyErrors down the
+    #      line.
+    custom_properties["overall_affinity"] = np.float64(0.0)
+
+    return es.Point(
+        stage="eq6",
+        log_xi=safe_log10(step.conditions.xi),
+        temperature=np.float64(step.conditions.temperature),
+        pressure=np.float64(step.conditions.pressure),
+        ph=np.float64(ph_scale.ph),
+        eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
+        log_fo2=np.float64(step.oxygen_fugacity.log_fo2),
+        log_activity_water=np.float64(step.aqueous_properties.log_activity_water),
+        log_ionic_strength=safe_log10(step.aqueous_properties.ionic_strength),
+        solute_mass=np.float64(step.aqueous_properties.solute_mass),
+        solvent_mass=np.float64(step.aqueous_properties.solvent_mass),
+        solution_mass=np.float64(step.aqueous_properties.solution_mass),
+        tds=np.float64(step.aqueous_properties.tds_mg_kg),
+        elements=[
+            Element(
+                name=e.name,
+                log_molality=safe_log10(e.molality),
+                mass_fraction=1e-6 * np.float64(e.mass_fraction),
+            )
+            for e in step.elemental_composition or []
+        ],
+        aqueous_species=[
+            AqueousSpecies(
+                name=s.name,
+                log_molality=np.float64(s.log_molality),
+                log_activity=np.float64(s.log_activity),
+                log_gamma=np.float64(s.log_gamma),
+            )
+            for s in step.aqueous_species or []
+        ],
+        pure_solids=pure_solids_from_step(step),
+        solid_solutions=solid_solutions_from_step(step),
+        gases=[
+            Gas(
+                name=g.name,
+                log_fugacity=np.float64(g.log_fugacity),
+            )
+            for g in step.fugacities or []
+        ],
+        reactants=[
+            es.Reactant(
+                name=r.name,
+                affinity=np.float64(0.0),
+                relative_rate=np.float64(0.0),
+                log_moles_reacted=safe_log10(r.delta_moles),
+                log_moles_remaining=safe_log10(r.moles),
+                log_mass_reacted=safe_log10(r.delta_mass),
+                log_mass_remaining=safe_log10(r.mass),
+            )
+            for r in step.reactants or []
+        ],
+        redox_reactions=[
+            RedoxReaction(
+                couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
+                eh=np.float64(r.Eh),
+                pe=np.float64(r.pe),
+                log_fo2=np.float64(r.log_fo2),
+                ah=np.float64(r.Ah),
+            )
+            for r in step.redox_reactions or []
+        ],
+        reactant_mass_reacted=np.float64(step.reactant_mass_destroyed or 0.0),
+        reactant_mass_remaining=np.float64(step.reactant_mass_remaining or 0.0),
+        custom_properties=cast("dict[str, object]", custom_properties),
+    )

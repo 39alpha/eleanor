@@ -226,10 +226,10 @@ class IOPT_19(IntEnum):  # noqa: N801
     Advanced EQ3NR PICKUP File Options
     """
 
-    NORMAL_PICKUP = 0
+    NORMAL_PICKUP = 0  # default for eleanor
     QZ_DISSOLVE_PICKUP = 1  # Write an EQ6 INPUT file with Quartz dissolving, relative rate law
     ALBITE_DISSOLVE_PICKUP = 2  # Write an EQ6 INPUT file with Albite dissolving, TST rate law
-    SIXI_FLUID_1_AS_FLUID_MIX = 3  # default for eleanor
+    SIXI_FLUID_1_AS_FLUID_MIX = 3  # Write an EQ6 INPUT file suitable for a fluid mixing problem
 
 
 class IOPT_20(IntEnum):  # noqa: N801
@@ -511,7 +511,7 @@ class Eq3Settings:
     iopt_16: IOPT_16 = IOPT_16.NO_BACKUP_FILE
     iopt_17: IOPT_17 = IOPT_17.WRITE_PICKUP
     iopt_18: IOPT_18 = IOPT_18.DONT_WRITE_TAB
-    iopt_19: IOPT_19 = IOPT_19.SIXI_FLUID_1_AS_FLUID_MIX
+    iopt_19: IOPT_19 = IOPT_19.NORMAL_PICKUP
     iopt_20: IOPT_20 = IOPT_20.NORMAL_PICKUP
     iopg_1: IOPG_1 = IOPG_1.B_DOT
     iopg_2: IOPG_2 = IOPG_2.NBS_PH
@@ -676,7 +676,7 @@ class Eq6Settings:
     iopt_16: IOPT_16 = IOPT_16.NO_BACKUP_FILE
     iopt_17: IOPT_17 = IOPT_17.WRITE_PICKUP
     iopt_18: IOPT_18 = IOPT_18.DONT_WRITE_TAB
-    iopt_19: IOPT_19 = IOPT_19.SIXI_FLUID_1_AS_FLUID_MIX
+    iopt_19: IOPT_19 = IOPT_19.NORMAL_PICKUP
     iopt_20: IOPT_20 = IOPT_20.NORMAL_PICKUP
     iopg_1: IOPG_1 = IOPG_1.B_DOT
     iopg_2: IOPG_2 = IOPG_2.NBS_PH
@@ -872,7 +872,7 @@ class Eq36Settings(KernelSettings):
             iopt_11=get_setting(raw_eq3_config, IOPT_11, IOPT_11.DONT_PRE_NR_AUTO_BASIS_SWITCH),
             iopt_16=get_setting(raw_eq3_config, IOPT_16, IOPT_16.NO_BACKUP_FILE),
             iopt_17=get_setting(raw_eq3_config, IOPT_17, IOPT_17.WRITE_PICKUP),
-            iopt_19=get_setting(raw_eq3_config, IOPT_19, IOPT_19.SIXI_FLUID_1_AS_FLUID_MIX),
+            iopt_19=get_setting(raw_eq3_config, IOPT_19, IOPT_19.NORMAL_PICKUP),
             iopg_1=model,
             iopg_2=get_setting(raw_eq3_config, IOPG_2, IOPG_2.NBS_PH),
             iopr_1=get_setting(raw_eq3_config, IOPR_1, IOPR_1.DONT_PRINT_DATA_FILE_SP),
@@ -891,10 +891,6 @@ class Eq36Settings(KernelSettings):
             iodb_4=get_setting(raw_eq3_config, IODB_4, IODB_4.DONT_PRINT_NR_INFO),
             iodb_6=get_setting(raw_eq3_config, IODB_6, IODB_6.DONT_PRINT_AFFINITY_CALC),
         )
-
-        if eq3_config.iopt_19 != IOPT_19.SIXI_FLUID_1_AS_FLUID_MIX:
-            msg = f"kernel.eq3_config.iopt_19 value ({eq3_config.iopt_19}) is unsupported"
-            raise EleanorError(msg)
 
         if not raw.get("eq6_config", True):
             eq6_config = None

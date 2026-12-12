@@ -232,6 +232,10 @@ def test_is_soft_exit_accepts_code_60_and_rejects_other_nonzero(kernel: Eq36Kern
     assert not kernel.is_soft_exit(2)
 
 
+def test_supports_cwd(kernel: Eq36Kernel) -> None:
+    assert kernel.supports_cwd() is True
+
+
 def test_get_atomic_weight_requires_setup_and_reads_first_data1(kernel: Eq36Kernel) -> None:
     with pytest.raises(EleanorError):
         _ = kernel.get_atomic_weight("Na")
@@ -409,7 +413,9 @@ def test_run_eq3_only_finds_data1_and_stamps_the_eq3_point(kernel: Eq36Kernel, m
     assert settings.data1_file == Path("/tmp/found/run.d1")
     build_eq3_problem.assert_called_once_with(point, found_data1)
     build_eq6_problem.assert_not_called()
-    chain.assert_called_once_with(Path("/tmp/found/run.d1"), mock.sentinel.eq3_problem, timeout=settings.timeout)
+    chain.assert_called_once_with(
+        Path("/tmp/found/run.d1"), mock.sentinel.eq3_problem, timeout=settings.timeout, cwd=None
+    )
     convert_output.assert_called_once_with([mock.sentinel.eq3_output], track_path=settings.track_path)
     assert output == [eq3_result]
     assert eq3_result.start_date <= eq3_result.complete_date
@@ -432,7 +438,7 @@ def test_run_eq3_eq6_uses_preconfigured_data1_and_stamps_every_point(kernel: Eq3
     chain = mocker.patch("eleanor.kernel.eq36.kernel.chain", return_value=outputs)
     convert_output = mocker.patch("eleanor.kernel.eq36.kernel.convert_output", return_value=results)
 
-    output = kernel.run(point, verbose=True)
+    output = kernel.run(point, cwd=Path("/tmp/scratch"), verbose=True)
 
     resolve.assert_called_once_with(point)
     find_data1.assert_not_called()
@@ -444,6 +450,7 @@ def test_run_eq3_eq6_uses_preconfigured_data1_and_stamps_every_point(kernel: Eq3
         mock.sentinel.eq3_problem,
         mock.sentinel.eq6_problem,
         timeout=settings.timeout,
+        cwd=Path("/tmp/scratch"),
     )
     convert_output.assert_called_once_with(outputs, track_path=True)
     assert output == results
@@ -2185,6 +2192,7 @@ def test_run_records_a_relative_data1_file_but_executes_against_the_absolute_pat
         mock.sentinel.eq3_problem,
         mock.sentinel.eq6_problem,
         timeout=settings.timeout,
+        cwd=None,
     )
 
 
@@ -2203,7 +2211,9 @@ def test_run_resolves_a_preconfigured_relative_data1_file_under_the_data1_dir(
 
     find_data1.assert_not_called()
     read_data1.assert_called_once_with(box.d1s / "sub" / "foo.d1")
-    mocks.chain.assert_called_once_with(box.d1s / "sub" / "foo.d1", mock.sentinel.eq3_problem, timeout=settings.timeout)
+    mocks.chain.assert_called_once_with(
+        box.d1s / "sub" / "foo.d1", mock.sentinel.eq3_problem, timeout=settings.timeout, cwd=None
+    )
     assert settings.data1_file == Path("sub/foo.d1")
 
 

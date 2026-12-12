@@ -398,10 +398,43 @@ from my_project.kernel import MyKernel, MySettings
 my_kernel_spec = ConfigurablePluginSpec(
     parse_settings=MySettings.from_dict,
     build=lambda settings: MyKernel(settings),
-    plugin_api_version=1,
+    plugin_api_version=2,
 )
 register_kernel("my_kernel", my_kernel_spec)
 ```
+
+### Kernel contract
+
+Kernel plugins target kernel API v2 (`plugin_api_version=2`). Eleanor rejects
+kernels that declare v1, because v2 changed the signature of `run`. A kernel
+subclasses `eleanor.kernel.AbstractKernel`, implements its abstract `setup` and
+`run` methods, and may override the rest:
+
+- `run(vs_point: vs.Point, *args, cwd: StrPath | None = None, **kwargs) -> list[es.Point]`:
+  run one variable-space point and return the equilibrium-space points it
+  produced. The runner always passes `cwd`, the directory the point's files
+  belong in. Accept `**kwargs` to tolerate future additions.
+- `supports_cwd() -> bool`: whether `run` confines its file I/O to `cwd`.
+  Defaults to `False`.
+
+Each point gets its own scratch directory, which the runner deletes once the
+point is done. How the kernel finds it depends on `supports_cwd()`:
+
+- `True`: the runner passes the scratch directory as `cwd` and never changes
+  the working directory. The kernel must read and write every file under `cwd`
+  and must not depend on the process's working directory.
+- `False`: the runner changes into the scratch directory before calling `run`
+  and passes `cwd="."`, so the kernel may use paths relative to the working
+  directory.
+
+The working directory is shared by the whole process, so only kernels that
+return `True` can safely run points concurrently within one process. The
+built-in `eq36` kernel does.
+
+When the point fails, or when scratch is requested, the runner also calls
+`copy_data(vs_point, dir=cwd)` so the kernel can add its inputs to the scratch
+archive, and writes the point's traceback, if any, to `traceback.txt` in the
+same directory.
 
 ## Commercial plugins
 

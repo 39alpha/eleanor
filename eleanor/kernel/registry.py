@@ -3,8 +3,8 @@ from eleanor.plugin import PluginRegistry, PluginSpec
 registry: PluginRegistry = PluginRegistry(
     kind="kernel",
     builtin_names=frozenset({"eq36"}),
-    api_version=1,
-    min_api_version=1,
+    api_version=2,
+    min_api_version=2,
 )
 
 

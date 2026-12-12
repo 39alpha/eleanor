@@ -30,7 +30,7 @@ def build_eq36(settings: object) -> Eq36Kernel:
 eq36_spec = ConfigurablePluginSpec(
     parse_settings=build_eq36_settings,
     build=build_eq36,
-    plugin_api_version=1,
+    plugin_api_version=2,
 )
 
 

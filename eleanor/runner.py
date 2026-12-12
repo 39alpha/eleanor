@@ -78,35 +78,49 @@ class Runner:
         *args: object,
         **kwargs: Unpack[EleanorKwargs],
     ) -> vs.Point:
+        with TemporaryDirectory(prefix="eleanor_") as tempdir:
+            if self.kernel.supports_cwd():
+                return self.work_cwd(vs_point, *args, cwd=tempdir, **kwargs)
+
+            with WorkingDirectory(tempdir):
+                return self.work_cwd(vs_point, *args, **kwargs)
+
+    def work_cwd(
+        self,
+        vs_point: vs.Point,
+        *args: object,
+        cwd: StrPath = ".",
+        **kwargs: Unpack[EleanorKwargs],
+    ) -> vs.Point:
+        cwd = Path(cwd)
+
         scratch = kwargs.get("scratch", False)
         verbose = kwargs.get("verbose", False)
+        vs_point.start_date = datetime.now()
+        es_points: list[es.Point] = []
+        try:
+            es_points = self.kernel.run(vs_point, *args, cwd=cwd, **kwargs)
+            if scratch:
+                self.kernel.copy_data(vs_point, dir=cwd)
+                vs_point.scratch = Runner.collect_scratch(cwd)
+            vs_point.exit_code = 0
+        except Exception as e:
+            self.kernel.copy_data(vs_point, dir=cwd)
+            with (cwd / "traceback.txt").open("w") as file:
+                print_exception(e, file=file)
+            if verbose:
+                print_exception(e, file=sys.stderr)
+            vs_point.scratch = Runner.collect_scratch(cwd)
+            vs_point.exception = e
+            if isinstance(e, EleanorKernelError):
+                vs_point.exit_code = e.code
+            else:
+                vs_point.exit_code = -1
 
-        with TemporaryDirectory(prefix="eleanor_") as tempdir, WorkingDirectory(tempdir):
-            vs_point.start_date = datetime.now()
-            es_points: list[es.Point] = []
-            try:
-                es_points = self.kernel.run(vs_point, *args, **kwargs)
-                if scratch:
-                    self.kernel.copy_data(vs_point)
-                    vs_point.scratch = Runner.collect_scratch(tempdir)
-                vs_point.exit_code = 0
-            except Exception as e:
-                self.kernel.copy_data(vs_point)
-                with Path("traceback.txt").open("w") as file:
-                    print_exception(e, file=file)
-                if verbose:
-                    print_exception(e, file=sys.stderr)
-                vs_point.scratch = Runner.collect_scratch(tempdir)
-                vs_point.exception = e
-                if isinstance(e, EleanorKernelError):
-                    vs_point.exit_code = e.code
-                else:
-                    vs_point.exit_code = -1
+        vs_point.es_points = es_points
+        vs_point.complete_date = datetime.now()
 
-            vs_point.es_points = es_points
-            vs_point.complete_date = datetime.now()
-
-            return vs_point
+        return vs_point
 
     @staticmethod
     def collect_scratch(dir: StrPath) -> vs.Scratch | None:

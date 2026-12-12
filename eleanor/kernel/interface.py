@@ -21,8 +21,31 @@ class AbstractKernel(ABC):
         pass
 
     @abstractmethod
-    def run(self, vs_point: vs.Point, *args: object, **kwargs: Unpack[EleanorKwargs]) -> list[es.Point]:
+    def run(
+        self,
+        vs_point: vs.Point,
+        *args: object,
+        cwd: StrPath | None = None,
+        **kwargs: Unpack[EleanorKwargs],
+    ) -> list[es.Point]:
         pass
+
+    def supports_cwd(self) -> bool:
+        """Report whether :meth:`run` confines its file I/O to its ``cwd`` argument.
+
+        A kernel that returns ``True`` must read and write every file it uses
+        while running a point under ``cwd``, and must not depend on the
+        process's working directory. The runner then passes each point its own
+        scratch directory as ``cwd`` and never changes the working directory.
+        The working directory is shared by the whole process, so only such
+        kernels can safely run points concurrently within one process.
+
+        The default, ``False``, keeps the original behaviour: the runner changes
+        into the scratch directory before calling :meth:`run` and passes
+        ``cwd="."``, so the kernel may use paths relative to the working
+        directory.
+        """
+        return False
 
     def validate_order(self, order: Order) -> None:
         _ = order

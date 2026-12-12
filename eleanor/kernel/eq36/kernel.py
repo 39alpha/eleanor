@@ -417,10 +417,15 @@ class Eq36Kernel(AbstractKernel):
         return d1s[0]
 
     @override
+    def supports_cwd(self) -> bool:
+        return True
+
+    @override
     def run(
         self,
         vs_point: vs.Point,
         *args: object,
+        cwd: StrPath | None = None,
         **kwargs: Unpack[EleanorKwargs],
     ) -> list[es.Point]:
         verbose = kwargs.get("verbose", False)
@@ -439,7 +444,7 @@ class Eq36Kernel(AbstractKernel):
             if settings.eq6_config is not None:
                 problems.append(self.build_eq6_problem(vs_point))
 
-            output = chain(data1_filepath, *problems, timeout=settings.timeout)
+            output = chain(data1_filepath, *problems, timeout=settings.timeout, cwd=cwd)
             points = convert_output(output, track_path=settings.track_path)
 
             complete_date = datetime.now()

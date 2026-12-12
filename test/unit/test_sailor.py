@@ -40,6 +40,17 @@ def _binding(sink: mock.Mock, order_id: object = 1, *, commit: bool = False, nam
     return SinkBinding(name=name, sink=sink, order_id=order_id, commit_in_worker=commit)
 
 
+def _kernel(*, supports_cwd: bool) -> mock.Mock:
+    """Kernel stand-in that declares ``supports_cwd`` explicitly.
+
+    A bare ``Mock`` answers ``supports_cwd()`` with a truthy ``Mock``, which would
+    silently select the cwd branch of :meth:`Runner.work`.
+    """
+    kernel = mock.Mock()
+    kernel.supports_cwd.return_value = supports_cwd
+    return kernel
+
+
 def _prepared(result: object) -> object:
     """The single bound sink's prepared payload from a ``ChunkResult``."""
     return cast("list[object]", cast(object, result).sinks)[0].prepared  # pyright: ignore[reportAttributeAccessIssue]
@@ -257,56 +268,122 @@ class TestRunner(TestCase):
         """
         Ensure that successful work sets timing, outputs, and optional scratch collection.
         """
-        kernel = mock.Mock()
-        kernel.run.return_value = ["eq"]
-        runner = Runner(kernel=kernel)
-        vs_point = _vs_point()
-        out = runner.work(vs_point, scratch=False)
-        self.assertIs(out, vs_point)
-        self.assertEqual(vs_point.exit_code, 0)
-        self.assertEqual(vs_point.es_points, ["eq"])
-        self.assertTrue(hasattr(vs_point, "start_date"))
-        self.assertTrue(hasattr(vs_point, "complete_date"))
-        kernel.copy_data.assert_not_called()
+        for supports_cwd in (True, False):
+            with self.subTest(supports_cwd=supports_cwd):
+                kernel = _kernel(supports_cwd=supports_cwd)
+                kernel.run.return_value = ["eq"]
+                runner = Runner(kernel=kernel)
+                vs_point = _vs_point()
+                out = runner.work(vs_point, scratch=False)
+                self.assertIs(out, vs_point)
+                self.assertEqual(vs_point.exit_code, 0)
+                self.assertEqual(vs_point.es_points, ["eq"])
+                self.assertTrue(hasattr(vs_point, "start_date"))
+                self.assertTrue(hasattr(vs_point, "complete_date"))
+                kernel.copy_data.assert_not_called()
 
-        kernel.reset_mock()
-        vs_point2 = _vs_point()
-        out2 = runner.work(vs_point2, scratch=True)
-        self.assertIs(out2, vs_point2)
-        kernel.copy_data.assert_called_once_with(vs_point2)
-        self.assertTrue(hasattr(vs_point2, "scratch"))
-        self.assertIsNotNone(vs_point2.scratch)
-        assert vs_point2.scratch is not None
-        self.assertIsInstance(vs_point2.scratch.zip, bytes)
+                kernel.reset_mock()
+                vs_point2 = _vs_point()
+                out2 = runner.work(vs_point2, scratch=True)
+                self.assertIs(out2, vs_point2)
+                kernel.copy_data.assert_called_once_with(vs_point2, dir=kernel.run.call_args.kwargs["cwd"])
+                self.assertTrue(hasattr(vs_point2, "scratch"))
+                self.assertIsNotNone(vs_point2.scratch)
+                assert vs_point2.scratch is not None
+                self.assertIsInstance(vs_point2.scratch.zip, bytes)
 
     def test_work_handles_eleanor_exception_and_generic_exception(self) -> None:
         """
         Ensure that work captures exceptions and sets exit codes for Eleanor and non-Eleanor errors.
         """
-        kernel = mock.Mock()
-        runner = Runner(kernel=kernel)
+        for supports_cwd in (True, False):
+            with self.subTest(supports_cwd=supports_cwd):
+                kernel = _kernel(supports_cwd=supports_cwd)
+                runner = Runner(kernel=kernel)
 
-        kernel.run.side_effect = EleanorKernelError("boom", code=9)
-        vs_point = _vs_point()
-        out = runner.work(vs_point, verbose=False)
-        self.assertIs(out, vs_point)
-        self.assertEqual(vs_point.exit_code, 9)
-        self.assertIsInstance(vs_point.exception, EleanorError)
-        kernel.copy_data.assert_called_with(vs_point)
+                kernel.run.side_effect = EleanorKernelError("boom", code=9)
+                vs_point = _vs_point()
+                out = runner.work(vs_point, verbose=False)
+                self.assertIs(out, vs_point)
+                self.assertEqual(vs_point.exit_code, 9)
+                self.assertIsInstance(vs_point.exception, EleanorError)
+                kernel.copy_data.assert_called_with(vs_point, dir=kernel.run.call_args.kwargs["cwd"])
 
-        kernel.reset_mock()
-        kernel.run.side_effect = RuntimeError("oops")
-        vs_point2 = _vs_point(exit_code=0)
-        out2 = runner.work(vs_point2, verbose=False)
-        self.assertIs(out2, vs_point2)
-        self.assertEqual(vs_point2.exit_code, -1)
-        self.assertIsInstance(vs_point2.exception, RuntimeError)
+                kernel.reset_mock()
+                kernel.run.side_effect = RuntimeError("oops")
+                vs_point2 = _vs_point(exit_code=0)
+                out2 = runner.work(vs_point2, verbose=False)
+                self.assertIs(out2, vs_point2)
+                self.assertEqual(vs_point2.exit_code, -1)
+                self.assertIsInstance(vs_point2.exception, RuntimeError)
+
+    def test_work_passes_a_cwd_supporting_kernel_its_scratch_directory(self) -> None:
+        """
+        Ensure a kernel that supports ``cwd`` runs in a fresh scratch directory without the working directory changing.
+        """
+        kernel = _kernel(supports_cwd=True)
+        seen: dict[str, Path] = {}
+
+        def run(_vs_point: object, *, cwd: Path, **_kwargs: object) -> list[object]:
+            seen["cwd"], seen["process_cwd"] = cwd, Path.cwd()
+            self.assertTrue(cwd.is_dir())
+            self.assertEqual(list(cwd.iterdir()), [])
+            return []
+
+        kernel.run.side_effect = run
+        before = Path.cwd()
+
+        _ = Runner(kernel=kernel).work(_vs_point())
+
+        self.assertTrue(seen["cwd"].is_absolute())
+        self.assertTrue(seen["cwd"].name.startswith("eleanor_"))
+        self.assertEqual(seen["process_cwd"], before)
+        self.assertEqual(Path.cwd(), before)
+        self.assertFalse(seen["cwd"].exists())
+
+    def test_work_changes_into_the_scratch_directory_for_other_kernels(self) -> None:
+        """
+        Ensure a kernel that does not support ``cwd`` runs with the scratch directory as the working directory.
+        """
+        kernel = _kernel(supports_cwd=False)
+        seen: dict[str, Path] = {}
+
+        def run(_vs_point: object, *, cwd: Path, **_kwargs: object) -> list[object]:
+            seen["cwd"], seen["process_cwd"] = cwd, Path.cwd()
+            return []
+
+        kernel.run.side_effect = run
+        before = Path.cwd()
+
+        _ = Runner(kernel=kernel).work(_vs_point())
+
+        self.assertEqual(seen["cwd"], Path("."))
+        self.assertTrue(seen["process_cwd"].name.startswith("eleanor_"))
+        self.assertEqual(Path.cwd(), before)
+        self.assertFalse(seen["process_cwd"].exists())
+
+    def test_work_writes_the_traceback_into_the_scratch_directory(self) -> None:
+        """
+        Ensure a failed point's scratch archive holds its traceback whichever way the kernel takes its directory.
+        """
+        for supports_cwd in (True, False):
+            with self.subTest(supports_cwd=supports_cwd):
+                kernel = _kernel(supports_cwd=supports_cwd)
+                kernel.run.side_effect = RuntimeError("oops")
+                vs_point = _vs_point(exit_code=0)
+
+                _ = Runner(kernel=kernel).work(vs_point)
+
+                assert vs_point.scratch is not None
+                with zipfile.ZipFile(io.BytesIO(vs_point.scratch.zip)) as archive:
+                    self.assertEqual(archive.namelist(), ["traceback.txt"])
+                    self.assertIn(b"RuntimeError: oops", archive.read("traceback.txt"))
 
     def test_work_verbose_prints_traceback_to_stderr(self) -> None:
         """
         Ensure that verbose mode prints traceback information to stderr on work failures.
         """
-        kernel = mock.Mock()
+        kernel = _kernel(supports_cwd=True)
         kernel.run.side_effect = RuntimeError("oops")
         runner = Runner(kernel=kernel)
         vs_point = _vs_point(exit_code=0)

@@ -170,8 +170,8 @@ class TestOrder(TestCase):
         Ensure :meth:`Order.parameters` includes kernel and reactant-derived parameter lists.
         """
         order = _make_order()
-        kparam = ValueParameter(np.float64(1.0))
-        rparam = ValueParameter(np.float64(2.0))
+        kparam = ValueParameter(1.0)
+        rparam = ValueParameter(2.0)
         order.kernel = SimpleNamespace(parameters=lambda: [kparam])
         order.reactants = [SimpleNamespace(parameters=lambda: [rparam])]
 
@@ -380,7 +380,7 @@ class TestOrder(TestCase):
     def test_order_volume_all_scalar(self) -> None:
         """An order with no variable parameters has zero volume."""
         order = _make_order()
-        self.assertEqual(order.volume(), np.float64(0.0))
+        self.assertEqual(order.volume(), 0.0)
 
     def test_order_volume_ignores_a_degenerate_normal(self) -> None:
         """A normal pinned to a point refines away rather than zeroing the whole product."""
@@ -389,12 +389,12 @@ class TestOrder(TestCase):
             pressure={"min": 1.0, "max": 11.0},
         )
         self.assertIsInstance(order.temperature, ValueParameter)
-        self.assertEqual(order.volume(), np.float64(10.0))
+        self.assertEqual(order.volume(), 10.0)
 
     def test_order_volume_single_range_parameter(self) -> None:
         """A range contributes its width."""
         order = _make_order(temperature={"min": 20.0, "max": 30.0})
-        self.assertEqual(order.volume(), np.float64(10.0))
+        self.assertEqual(order.volume(), 10.0)
 
     def test_order_volume_multiple_range_parameters(self) -> None:
         """Range widths multiply."""
@@ -402,12 +402,12 @@ class TestOrder(TestCase):
             temperature={"min": 20.0, "max": 30.0},
             elements={"Na": {"min": 0.5, "max": 2.5}},
         )
-        self.assertEqual(order.volume(), np.float64(20.0))
+        self.assertEqual(order.volume(), 20.0)
 
     def test_order_volume_list_parameter(self) -> None:
         """A list contributes its length."""
         order = _make_order(pressure=[1.0, 2.0, 3.0])
-        self.assertEqual(order.volume(), np.float64(3.0))
+        self.assertEqual(order.volume(), 3.0)
 
     def test_order_volume_mixed_range_and_list(self) -> None:
         """A range width and a list length multiply."""
@@ -415,7 +415,7 @@ class TestOrder(TestCase):
             temperature={"min": 0.0, "max": 10.0},
             pressure=[1.0, 2.0],
         )
-        self.assertEqual(order.volume(), np.float64(20.0))
+        self.assertEqual(order.volume(), 20.0)
 
     def test_order_volume_includes_reactant_parameters(self) -> None:
         """Variable reactant parameters contribute to the order's volume."""
@@ -429,7 +429,7 @@ class TestOrder(TestCase):
                 },
             },
         )
-        self.assertEqual(order.volume(), np.float64(20.0))
+        self.assertEqual(order.volume(), 20.0)
 
     def test_order_parameters_include_constraint_locals(self) -> None:
         """A constraint's own parameters are the order's by transitivity, so volume counts them."""
@@ -450,7 +450,7 @@ class TestOrder(TestCase):
         constant = order.constraints[0].parameters()[0]
 
         self.assertTrue(any(p is constant for p in order.parameters()))
-        self.assertEqual(order.volume(), np.float64(160.0))
+        self.assertEqual(order.volume(), 160.0)
 
     def test_order_volume_ignores_a_fixed_constraint_local(self) -> None:
         """A fixed constant varies nothing, so it drops out like any other fixed parameter."""
@@ -466,7 +466,7 @@ class TestOrder(TestCase):
             ],
         )
 
-        self.assertEqual(order.volume(), np.float64(40.0))
+        self.assertEqual(order.volume(), 40.0)
 
     def test_order_parameters_returns_the_same_objects_each_call(self) -> None:
         """The parameter registry keys on identity, so repeated calls must not re-parse."""
@@ -489,7 +489,7 @@ class TestOrder(TestCase):
     def test_order_picks_up_a_constraint_added_after_construction(self) -> None:
         """Nothing is cached, so an order stays editable until it is used."""
         order = _make_order(temperature={"min": 20.0, "max": 30.0})
-        self.assertEqual(order.volume(), np.float64(10.0))
+        self.assertEqual(order.volume(), 10.0)
 
         order.constraints.append(
             ConstraintConfig.from_dict(
@@ -501,24 +501,24 @@ class TestOrder(TestCase):
             )
         )
 
-        self.assertEqual(order.volume(), np.float64(40.0))
+        self.assertEqual(order.volume(), 40.0)
 
     def test_order_parameters_include_kernel_settings_parameters(self) -> None:
         """A kernel declares its own parameters on its settings, so the order counts them too."""
-        local = RangeParameter(np.float64(0.0), np.float64(4.0))
+        local = RangeParameter(0.0, 4.0)
         order = _make_order_with_kernel_parameter(local, temperature={"min": 20.0, "max": 30.0})
 
         self.assertTrue(any(p is local for p in order.parameters()))
-        self.assertEqual(order.volume(), np.float64(40.0))
+        self.assertEqual(order.volume(), 40.0)
 
     def test_order_volume_ignores_a_fixed_kernel_settings_parameter(self) -> None:
         """A fixed kernel parameter varies nothing, so it drops out like any other."""
         order = _make_order_with_kernel_parameter(
-            ValueParameter(np.float64(7.0)),
+            ValueParameter(7.0),
             temperature={"min": 20.0, "max": 30.0},
         )
 
-        self.assertEqual(order.volume(), np.float64(10.0))
+        self.assertEqual(order.volume(), 10.0)
 
 
 def test_order_tags_defaults_to_empty_list() -> None:

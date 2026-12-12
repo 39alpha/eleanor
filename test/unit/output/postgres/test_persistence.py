@@ -1,21 +1,4 @@
-"""Unit tests for the rewritten persistence layer.
-
-These tests run entirely in-memory: no DB connection is opened. They
-cover three kinds of correctness checks the rewrite needs:
-
-* DDL emission for every :data:`schema.TABLES` entry produces a valid
-  ``CREATE TABLE`` string with the expected column / FK / check shape.
-* Forward converters (``*_to_row``) emit dicts whose keys exactly
-  match the non-identity columns of the corresponding table.
-* Reverse converters (``row_to_*``) round-trip with the forward
-  converters where applicable (``OrderRecord``, ``ScratchEntry``,
-  kernel config).
-
-Wire-level behaviour against a real Postgres lives in
-``test/integration/output/test_postgres_sink.py``, gated on the
-``ELEANOR_TEST_DATABASE_URL`` environment variable.
-"""
-
+import math
 import os
 import uuid
 from contextlib import nullcontext
@@ -272,17 +255,17 @@ class TestConverterShapes(TestCase):
 
         point = core_es.Point(
             stage="eq3",
-            temperature=np.float64(25.0),
-            pressure=np.float64(1.0),
-            ph=np.float64(7.0),
-            log_fo2=-np.float64(60.0),
-            eh=np.float64(0.1),
-            log_activity_water=-np.float64(0.01),
-            log_ionic_strength=-np.float64(2.0),
-            solute_mass=np.float64(0.1),
-            solvent_mass=np.float64(1.0),
-            solution_mass=np.float64(1.1),
-            tds=np.float64(100.0),
+            temperature=25.0,
+            pressure=1.0,
+            ph=7.0,
+            log_fo2=-60.0,
+            eh=0.1,
+            log_activity_water=-0.01,
+            log_ionic_strength=-2.0,
+            solute_mass=0.1,
+            solvent_mass=1.0,
+            solution_mass=1.1,
+            tds=100.0,
             elements=[],
             aqueous_species=[],
             pure_solids=[],
@@ -290,20 +273,20 @@ class TestConverterShapes(TestCase):
             gases=[],
             redox_reactions=[],
             custom_properties={
-                "mole_fraction_water": np.float64(0.98),
-                "log_gamma_water": np.float64(0.02),
-                "pe": np.float64(4.0),
-                "Ah": np.float64(1.2),
-                "log_stoichiometric_ionic_strength": -np.float64(1.8),
-                "ionic_asymmetry": np.float64(0.006),
-                "stoichiometric_ionic_asymmetry": np.float64(0.007),
-                "osmotic_coefficient": np.float64(0.8),
-                "stoichiometric_osmotic_coefficient": np.float64(0.81),
-                "log_sum_molalities": -np.float64(1.0),
-                "log_sum_stoichiometric_molalities": -np.float64(0.9),
-                "charge_imbalance": np.float64(0.0),
-                "solute_fraction": np.float64(0.1),
-                "solvent_fraction": np.float64(0.9),
+                "mole_fraction_water": 0.98,
+                "log_gamma_water": 0.02,
+                "pe": 4.0,
+                "Ah": 1.2,
+                "log_stoichiometric_ionic_strength": -1.8,
+                "ionic_asymmetry": 0.006,
+                "stoichiometric_ionic_asymmetry": 0.007,
+                "osmotic_coefficient": 0.8,
+                "stoichiometric_osmotic_coefficient": 0.81,
+                "log_sum_molalities": -1.0,
+                "log_sum_stoichiometric_molalities": -0.9,
+                "charge_imbalance": 0.0,
+                "solute_fraction": 0.1,
+                "solvent_fraction": 0.9,
             },
         )
         row = converters.es_point_to_row(point, variable_space_id=42)
@@ -322,8 +305,8 @@ class TestConverterShapes(TestCase):
 
         solid = core_es.PureSolid(
             name="Calcite",
-            log_qk=np.float64(0.2),
-            affinity=np.float64(1.0),
+            log_qk=0.2,
+            affinity=1.0,
             # log_moles / log_mass / log_volume left at their None defaults.
         )
         row = converters.es_pure_solid_to_row(solid, equilibrium_space_id=5)
@@ -652,8 +635,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.mineral_reactant_to_row(
                     core_vs.MineralReactant(
                         name="m",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                     ),
                     variable_space_id=7,
                 ),
@@ -663,8 +646,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.aqueous_reactant_to_row(
                     core_vs.AqueousReactant(
                         name="a",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                     ),
                     variable_space_id=7,
                 ),
@@ -674,8 +657,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.gas_reactant_to_row(
                     core_vs.GasReactant(
                         name="g",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                     ),
                     variable_space_id=7,
                 ),
@@ -685,8 +668,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.element_reactant_to_row(
                     core_vs.ElementReactant(
                         name="e",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                     ),
                     variable_space_id=7,
                 ),
@@ -696,8 +679,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.special_reactant_to_row(
                     core_vs.SpecialReactant(
                         name="s",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                         composition=[],
                     ),
                     variable_space_id=7,
@@ -708,8 +691,8 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 converters.solid_solution_reactant_to_row(
                     core_vs.SolidSolutionReactant(
                         name="ss",
-                        log_moles=np.float64(0.0),
-                        titration_rate=np.float64(1.0),
+                        log_moles=0.0,
+                        titration_rate=1.0,
                         end_members=[],
                     ),
                     variable_space_id=7,
@@ -744,7 +727,7 @@ class TestConverterErrorAndReactantPaths(TestCase):
         import eleanor.variable_space as core_vs
 
         row = converters.fixed_gas_reactant_to_row(
-            core_vs.FixedGasReactant(name="O2(g)", log_moles=-np.float64(2.0), log_fugacity=-np.float64(2.0)),
+            core_vs.FixedGasReactant(name="O2(g)", log_moles=-2.0, log_fugacity=-2.0),
             variable_space_id=7,
         )
         expected = {c.name for c in schema.FIXED_GAS_REACTANTS.columns if not c.identity}
@@ -758,12 +741,12 @@ class TestConverterErrorAndReactantPaths(TestCase):
         row = converters.es_reactant_to_row(
             core_es.Reactant(
                 name="forsterite",
-                affinity=np.float64(1.0),
-                relative_rate=np.float64(1.0),
-                log_moles_reacted=-np.float64(2.0),
-                log_moles_remaining=-np.float64(1.0),
-                log_mass_reacted=-np.float64(2.0),
-                log_mass_remaining=-np.float64(1.0),
+                affinity=1.0,
+                relative_rate=1.0,
+                log_moles_reacted=-2.0,
+                log_moles_remaining=-1.0,
+                log_mass_reacted=-2.0,
+                log_mass_remaining=-1.0,
             ),
             equilibrium_space_id=11,
         )
@@ -1267,38 +1250,38 @@ class TestBulkLoadLifecycle(TestCase):
 def _make_aqueous_species(name: str, log_molality: float) -> core_es.AqueousSpecies:
     return core_es.AqueousSpecies(
         name=name,
-        log_molality=np.float64(log_molality),
-        log_activity=np.float64(log_molality - 0.1),
-        log_gamma=np.float64(-0.1),
+        log_molality=float(log_molality),
+        log_activity=float(log_molality - 0.1),
+        log_gamma=-0.1,
     )
 
 
 def _make_pure_solid(name: str, log_moles: float | None) -> core_es.PureSolid:
     return core_es.PureSolid(
         name=name,
-        log_qk=np.float64(0.5),
-        affinity=np.float64(1.0),
-        log_moles=None if log_moles is None else np.float64(log_moles),
+        log_qk=0.5,
+        affinity=1.0,
+        log_moles=None if log_moles is None else float(log_moles),
     )
 
 
 def _make_gas(name: str, log_fugacity: float) -> core_es.Gas:
-    return core_es.Gas(name=name, log_fugacity=np.float64(log_fugacity))
+    return core_es.Gas(name=name, log_fugacity=float(log_fugacity))
 
 
 def _make_solid_solution(name: str, log_moles: float | None) -> core_es.SolidSolution:
     return core_es.SolidSolution(
         name=name,
-        log_qk=np.float64(0.1),
-        affinity=np.float64(0.5),
+        log_qk=0.1,
+        affinity=0.5,
         end_members=[
             core_es.EndMember(
                 name=f"{name}_em",
-                log_qk=np.float64(0.1),
-                affinity=np.float64(0.5),
+                log_qk=0.1,
+                affinity=0.5,
             )
         ],
-        log_moles=None if log_moles is None else np.float64(log_moles),
+        log_moles=None if log_moles is None else float(log_moles),
     )
 
 
@@ -1310,17 +1293,17 @@ def _make_es_point(
 ) -> core_es.Point:
     return core_es.Point(
         stage="eq3",
-        temperature=np.float64(25.0),
-        pressure=np.float64(1.0),
-        ph=np.float64(7.0),
-        log_fo2=np.float64(-60.0),
-        eh=np.float64(0.0),
-        log_activity_water=np.float64(-0.01),
-        log_ionic_strength=np.float64(-2.0),
-        solute_mass=np.float64(0.1),
-        solvent_mass=np.float64(1.0),
-        solution_mass=np.float64(1.1),
-        tds=np.float64(100.0),
+        temperature=25.0,
+        pressure=1.0,
+        ph=7.0,
+        log_fo2=-60.0,
+        eh=0.0,
+        log_activity_water=-0.01,
+        log_ionic_strength=-2.0,
+        solute_mass=0.1,
+        solvent_mass=1.0,
+        solution_mass=1.1,
+        tds=100.0,
         elements=[],
         aqueous_species=aqueous_species or [],
         pure_solids=pure_solids or [],
@@ -1332,25 +1315,25 @@ def _make_es_point(
 
 class TestPassesFilter(TestCase):
     def test_finite_value_above_threshold_passes(self) -> None:
-        self.assertTrue(repositories._passes_filter(np.float64(-3.0), -10.0, True))
+        self.assertTrue(repositories._passes_filter(-3.0, -10.0, True))
 
     def test_finite_value_below_threshold_fails(self) -> None:
-        self.assertFalse(repositories._passes_filter(np.float64(-15.0), -10.0, True))
+        self.assertFalse(repositories._passes_filter(-15.0, -10.0, True))
 
     def test_finite_value_at_threshold_passes(self) -> None:
-        self.assertTrue(repositories._passes_filter(np.float64(-10.0), -10.0, True))
+        self.assertTrue(repositories._passes_filter(-10.0, -10.0, True))
 
     def test_neg_inf_passes_with_write_unformed_true_and_default_threshold(self) -> None:
-        self.assertTrue(repositories._passes_filter(np.float64(-np.inf), float("-inf"), True))
+        self.assertTrue(repositories._passes_filter(-math.inf, float("-inf"), True))
 
     def test_neg_inf_excluded_with_write_unformed_false_and_default_threshold(self) -> None:
-        self.assertFalse(repositories._passes_filter(np.float64(-np.inf), float("-inf"), False))
+        self.assertFalse(repositories._passes_filter(-math.inf, float("-inf"), False))
 
     def test_neg_inf_excluded_with_write_unformed_true_and_finite_threshold(self) -> None:
-        self.assertFalse(repositories._passes_filter(np.float64(-np.inf), -10.0, True))
+        self.assertFalse(repositories._passes_filter(-math.inf, -10.0, True))
 
     def test_nan_always_excluded(self) -> None:
-        self.assertFalse(repositories._passes_filter(np.float64(np.nan), float("-inf"), True))
+        self.assertFalse(repositories._passes_filter(math.nan, float("-inf"), True))
 
 
 class TestEsSubtreeFiltering(TestCase):
@@ -1464,9 +1447,9 @@ class TestEsSubtreeFiltering(TestCase):
         )
         solid = core_es.PureSolid(
             name="ps_inf",
-            log_qk=np.float64(0.5),
-            affinity=np.float64(1.0),
-            log_moles=np.float64(-np.inf),
+            log_qk=0.5,
+            affinity=1.0,
+            log_moles=-math.inf,
         )
         point = _make_es_point(pure_solids=[solid])
         rows = self._run_subtree([point], settings=settings)

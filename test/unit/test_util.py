@@ -1,9 +1,6 @@
-import datetime
-import hashlib
 import io
-import os
+import math
 from collections.abc import Iterator
-from os.path import join
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -109,59 +106,10 @@ class TestUtils(TestCase):
         """
         Ensure that :class:`NumberFormat` formats values correctly and rejects invalid precision.
         """
-        self.assertEqual(util.NumberFormat.FLOATING.fmt(np.float64(1.23456), 2), "1.23")
-        self.assertEqual(util.NumberFormat.SCIENTIFIC.fmt(np.float64(123.0), 2), "1.23E+02")
+        self.assertEqual(util.NumberFormat.FLOATING.fmt(1.23456, 2), "1.23")
+        self.assertEqual(util.NumberFormat.SCIENTIFIC.fmt(123.0, 2), "1.23E+02")
         with self.assertRaises(EleanorError):
-            _ = util.NumberFormat.FLOATING.fmt(np.float64(1.23), -1)
-
-    def test_log_rng(self) -> None:
-        """
-        Ensure that :func:`log_rng` produces expected numeric outputs.
-        """
-        low, high = util.log_rng(np.float64(100.0), np.float64(0.1))
-        self.assertAlmostEqual(low, np.log10(90.0))
-        self.assertAlmostEqual(high, np.log10(110.0))
-
-    def test_hash_file_and_hash_dir(self) -> None:
-        """
-        Ensure that file and directory hashes are deterministic and reflect content changes.
-        """
-        with TemporaryDirectory() as root:
-            p1 = join(root, "a.txt")
-            p2 = join(root, "b.txt")
-            with open(p1, "wb") as f:
-                f.write(b"abc")
-            with open(p2, "wb") as f:
-                f.write(b"def")
-
-            expected = hashlib.sha256(b"abc").hexdigest()
-            self.assertEqual(util.hash_file(p1), expected)
-
-            h1 = util.hash_dir(root)
-            h2 = util.hash_dir(root)
-            self.assertEqual(h1, h2)
-
-            with open(p2, "wb") as f:
-                f.write(b"xyz")
-            self.assertNotEqual(util.hash_dir(root), h1)
-
-    def test_hash_dir_with_nested_subdirectory(self) -> None:
-        """
-        Ensure that :func:`hash_dir` recursively includes nested subdirectory contents.
-        """
-        with TemporaryDirectory() as root:
-            sub = join(root, "sub")
-            os.mkdir(sub)
-            with open(join(sub, "nested.txt"), "wb") as f:
-                f.write(b"nested")
-            with open(join(root, "top.txt"), "wb") as f:
-                f.write(b"top")
-
-            h1 = util.hash_dir(root)
-            with open(join(sub, "nested.txt"), "wb") as f:
-                f.write(b"changed")
-            h2 = util.hash_dir(root)
-            self.assertNotEqual(h1, h2)
+            _ = util.NumberFormat.FLOATING.fmt(1.23, -1)
 
     def test_find_files_prefix_and_suffix(self) -> None:
         """
@@ -193,7 +141,10 @@ class TestUtils(TestCase):
         Ensure that :func:`convert_to_number` converts valid values and fails invalid ones.
         """
         self.assertEqual(util.convert_to_number("2"), 2)
-        self.assertAlmostEqual(util.convert_to_number("2.5"), np.float64(2.5))
+        self.assertIsInstance(util.convert_to_number("2"), int)
+        self.assertEqual(util.convert_to_number("2.5"), 2.5)
+        self.assertIs(type(util.convert_to_number("2.5")), float)
+        self.assertEqual(util.convert_to_number(" -inf "), float("-inf"))
         with self.assertRaises(EleanorError):
             util.convert_to_number("not-a-number")
 
@@ -205,23 +156,13 @@ class TestUtils(TestCase):
         self.assertFalse(util.is_list_of([1, "2", 3], int))
         self.assertFalse(util.is_list_of(None, int))
 
-    def test_parse_date(self) -> None:
+    def test_convert_to_number_passes_numbers_through_unchanged(self) -> None:
         """
-        Ensure that :func:`parse_date` parses valid ISO strings and raises on invalid input.
+        Ensure that ints and floats, including ``np.float64`` (a ``float`` subclass), pass through unchanged.
         """
-        self.assertEqual(util.parse_date("2025-01-02"), datetime.date(2025, 1, 2))
-        parsed_dt = util.parse_date("2025-01-02T03:04:05")
-        self.assertEqual(parsed_dt, datetime.datetime(2025, 1, 2, 3, 4, 5))
-        with self.assertRaises(ValueError):
-            util.parse_date("bad-date")
-
-    def test_convert_to_number_numpy_floating_passthrough(self) -> None:
-        """
-        Ensure that existing numpy floating values pass through unchanged when already typed.
-        """
+        self.assertIs(util.convert_to_number(3), 3)
         value = np.float64(1.25)
-        result = util.convert_to_number(value)
-        self.assertIsInstance(result, np.float64)
+        self.assertIs(util.convert_to_number(value), value)
 
 
 @pytest.mark.parametrize(
@@ -233,13 +174,13 @@ class TestUtils(TestCase):
     ],
 )
 def test_number_format_members(fmt: util.NumberFormat, expected: str) -> None:
-    assert fmt.fmt(np.float64(1234.5678), precision=2) == expected
+    assert fmt.fmt(1234.5678, precision=2) == expected
 
 
 @pytest.mark.parametrize("fmt", list(util.NumberFormat))
 def test_number_format_rejects_negative_precision(fmt: util.NumberFormat) -> None:
     with pytest.raises(EleanorError, match="invalid precision -1 < 0"):
-        _ = fmt.fmt(np.float64(1.0), precision=-1)
+        _ = fmt.fmt(1.0, precision=-1)
 
 
 @pytest.mark.parametrize(
@@ -352,3 +293,88 @@ def test_instance_guards_report_expected_and_actual_type(check: object, expected
 )
 def test_first_line(content: str, expected: str) -> None:
     assert util.first_line(content) == expected
+
+
+@pytest.mark.parametrize(
+    ("base", "exp", "expected"),
+    [
+        (10.0, 2.0, 100.0),
+        (10, -3, 1e-3),
+        (10.0, 400.0, math.inf),
+        (10.0, -400.0, 0.0),
+        (10.0, -math.inf, 0.0),
+        (10.0, math.inf, math.inf),
+    ],
+)
+def test_safe_pow(base: float, exp: float, expected: float) -> None:
+    result = util.safe_pow(base, exp)
+    assert type(result) is float
+    assert result == pytest.approx(expected)
+
+
+def test_safe_pow_propagates_nan() -> None:
+    assert math.isnan(util.safe_pow(10.0, math.nan))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (100.0, 2.0),
+        (1e-3, -3.0),
+        (math.inf, math.inf),
+        (0.0, -math.inf),
+    ],
+)
+def test_safe_log10(value: float, expected: float) -> None:
+    result = util.safe_log10(value)
+    assert type(result) is float
+    assert result == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("value", [-1.0, -math.inf, math.nan])
+def test_safe_log10_of_a_negative_or_nan_value_is_nan(value: float) -> None:
+    assert math.isnan(util.safe_log10(value))
+
+
+def test_infinity_and_nan_constants() -> None:
+    assert util.POS_INF == math.inf
+    assert util.NEG_INF == -math.inf
+    assert math.isnan(util.NAN)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        (1.0, 1.0 + 5e-6, True),
+        (1.0, 1.0 + 5e-5, False),
+        (0.0, 5e-9, True),
+        (0.0, 5e-8, False),
+        (math.inf, math.inf, True),
+        (math.nan, math.nan, False),
+    ],
+)
+def test_isclose_uses_numpy_compatible_default_tolerances(a: float, b: float, expected: bool) -> None:
+    assert util.isclose(a, b) is expected
+
+
+@pytest.mark.parametrize("value", [1.5, 2, np.float64(1.5)])
+def test_require_float_returns_a_builtin_float(value: object) -> None:
+    result = util.require_float(value, "field")
+    assert type(result) is float
+    assert result == float(value)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("value", [np.float32(1.5), np.longdouble(1.5), np.int64(2), np.bool_(True), True])
+def test_float_checks_reject_non_builtin_numeric_types(value: object) -> None:
+    """Only builtin ints and floats (and ``np.float64``, a ``float`` subclass) are accepted."""
+    with pytest.raises(EleanorError, match="must be a floating-point number"):
+        _ = util.require_float(value, "field")
+    with pytest.raises(EleanorError, match="must be a floating-point number"):
+        util.guard_is_float(value, "field")
+    with pytest.raises(EleanorError, match="could not convert value to numeric type"):
+        _ = util.convert_to_number(value)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("value", [1.5, 2, np.float64(1.5)])
+def test_guard_is_float_accepts_ints_and_floats(value: object) -> None:
+    util.guard_is_float(value, "field")

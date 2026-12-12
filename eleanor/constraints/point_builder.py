@@ -1,7 +1,4 @@
 from copy import deepcopy
-from typing import cast
-
-import numpy as np
 
 import eleanor.variable_space as vs
 from eleanor.constraints.interface import AbstractConstraint
@@ -18,6 +15,7 @@ from eleanor.reactants import (
     SolidSolutionReactant,
     SpecialReactant,
 )
+from eleanor.util import safe_log10
 
 
 class PointBuilder:
@@ -227,9 +225,7 @@ class PointBuilder:
                         parent_log_moles = valuation[self.registry.id(log_moles)].value
                         parent_titration_rate = valuation[self.registry.id(titration_rate)].value
                         for component_name, component in components.items():
-                            component_log_moles = (
-                                cast(np.float64, np.log10(component.fraction.value)) + parent_log_moles
-                            )
+                            component_log_moles = safe_log10(component.fraction.value) + parent_log_moles
                             if component.relative_rate is not None:
                                 component_relative_rate = valuation[self.registry.id(component.relative_rate)].value
                             else:

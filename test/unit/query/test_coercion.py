@@ -1,7 +1,6 @@
 import enum
 from unittest import TestCase
 
-import numpy as np
 from eleanor.query.coercion import coerce_filter_value, parse_missing_policy
 from eleanor.query.errors import InvalidFilterValueError, ParseError
 
@@ -41,10 +40,8 @@ class TestCoercion(TestCase):
         """
         self.assertEqual(coerce_filter_value(int, "7", path="p", predicate="i=7"), 7)
         self.assertEqual(coerce_filter_value(float, "1.25", path="p", predicate="f=1.25"), 1.25)
-        self.assertEqual(
-            coerce_filter_value(np.float64, "1.25", path="p", predicate="f=1.25"),
-            np.float64(1.25),
-        )
+        self.assertIs(type(coerce_filter_value(float, "1.25", path="p", predicate="f=1.25")), float)
+        self.assertEqual(coerce_filter_value(float, "-inf", path="p", predicate="f=-inf"), float("-inf"))
         self.assertIs(coerce_filter_value(bool, "true", path="p", predicate="b=true"), True)
         self.assertIs(coerce_filter_value(bool, "FALSE", path="p", predicate="b=FALSE"), False)
         self.assertEqual(coerce_filter_value(str, "abc", path="p", predicate="s=abc"), "abc")

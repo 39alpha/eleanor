@@ -1,8 +1,6 @@
 from pathlib import Path
 from typing import IO, TypedDict
 
-import numpy as np
-
 
 class EleanorKwargs(TypedDict, total=False):
     """Options forwarded through the Eleanor / Runner / AbstractKernel chain.
@@ -20,15 +18,11 @@ class EleanorKwargs(TypedDict, total=False):
     timing: bool
 
 
-type Array1D[ScalarT: np.generic] = np.ndarray[tuple[int], np.dtype[ScalarT]]
-type Array2D[ScalarT: np.generic] = np.ndarray[tuple[int, int], np.dtype[ScalarT]]
 type StrPath = str | Path
 
 type ReadStream = IO[str] | IO[bytes]
 
 __all__ = [
-    "Array1D",
-    "Array2D",
     "EleanorKwargs",
     "ReadStream",
     "StrPath",

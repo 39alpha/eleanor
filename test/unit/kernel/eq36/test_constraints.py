@@ -1,7 +1,6 @@
 from typing import override
 from unittest import TestCase
 
-import numpy as np
 from eq36.polynomials import PiecewisePolynomial, Polynomial
 
 from eleanor.exceptions import EleanorError
@@ -26,12 +25,12 @@ class _WeirdParameter(Parameter):
         return True
 
     @override
-    def range(self) -> tuple[np.float64, np.float64]:
-        return np.float64(0.0), np.float64(0.0)
+    def range(self) -> tuple[float, float]:
+        return 0.0, 0.0
 
     @override
-    def volume(self) -> np.float64:
-        return np.float64(1.0)
+    def volume(self) -> float:
+        return 1.0
 
     @override
     def random(self, size: int = 1):
@@ -62,16 +61,16 @@ class TestEq36Constraints(TestCase):
         Ensure at least one curve is required.
         """
         with self.assertRaises(EleanorError):
-            _ = TemperatureRangeConstraint(ValueParameter(np.float64(25.0)), [])
+            _ = TemperatureRangeConstraint(ValueParameter(25.0), [])
 
     def test_temperature_range_init_spans_the_curve_domains(self) -> None:
         """
         Ensure the constructor takes the min/max temperatures across every curve's domain.
         """
-        temp = ValueParameter(np.float64(25.0))
+        temp = ValueParameter(25.0)
         c = TemperatureRangeConstraint(temp, [_curve(10.0, 40.0), _curve(5.0, 30.0), _curve(20.0, 50.0)])
-        self.assertEqual(c.min_temp, np.float64(5.0))
-        self.assertEqual(c.max_temp, np.float64(50.0))
+        self.assertEqual(c.min_temp, 5.0)
+        self.assertEqual(c.max_temp, 50.0)
         self.assertEqual(c.independent_parameters, [])
         self.assertEqual(c.dependent_parameters, [temp])
 
@@ -81,26 +80,26 @@ class TestEq36Constraints(TestCase):
         """
         curves = [_curve(10.0, 40.0)]
 
-        t_value = ValueParameter(np.float64(25.0))
+        t_value = ValueParameter(25.0)
         c_value = TemperatureRangeConstraint(t_value, curves)
         registry, valuation = self._registry_with(t_value)
         refined_value = c_value.apply(registry, valuation)[0]
         self.assertIsInstance(refined_value, ValueParameter)
         if not isinstance(refined_value, ValueParameter):
             raise AssertionError("expected ValueParameter")
-        self.assertEqual(refined_value.value, np.float64(25.0))
+        self.assertEqual(refined_value.value, 25.0)
 
-        t_range = RangeParameter(np.float64(0.0), np.float64(100.0))
+        t_range = RangeParameter(0.0, 100.0)
         c_range = TemperatureRangeConstraint(t_range, curves)
         registry, valuation = self._registry_with(t_range)
         refined_range = c_range.apply(registry, valuation)[0]
         self.assertIsInstance(refined_range, RangeParameter)
         if not isinstance(refined_range, RangeParameter):
             raise AssertionError("expected RangeParameter")
-        self.assertEqual((refined_range.min, refined_range.max), (np.float64(10.0), np.float64(40.0)))
+        self.assertEqual((refined_range.min, refined_range.max), (10.0, 40.0))
 
         t_list = ListParameter(
-            [np.float64(1.0), np.float64(12.0), np.float64(30.0), np.float64(99.0)],
+            [1.0, 12.0, 30.0, 99.0],
         )
         c_list = TemperatureRangeConstraint(t_list, curves)
         registry, valuation = self._registry_with(t_list)
@@ -108,13 +107,13 @@ class TestEq36Constraints(TestCase):
         self.assertIsInstance(refined_list, ListParameter)
         if not isinstance(refined_list, ListParameter):
             raise AssertionError("expected ListParameter")
-        self.assertEqual(refined_list.values, [np.float64(12.0), np.float64(30.0)])
+        self.assertEqual(refined_list.values, [12.0, 30.0])
 
         t_normal = NormalParameter(
-            mean=np.float64(20.0),
-            stddev=np.float64(5.0),
-            a=np.float64(-50.0),
-            b=np.float64(80.0),
+            mean=20.0,
+            stddev=5.0,
+            a=-50.0,
+            b=80.0,
         )
         c_normal = TemperatureRangeConstraint(t_normal, curves)
         registry, valuation = self._registry_with(t_normal)
@@ -124,7 +123,7 @@ class TestEq36Constraints(TestCase):
             raise AssertionError("expected NormalParameter")
         self.assertEqual(
             (refined_normal.min, refined_normal.max),
-            (np.float64(10.0), np.float64(40.0)),
+            (10.0, 40.0),
         )
 
     def test_temperature_range_apply_incompatible_and_unexpected_parameter(
@@ -135,12 +134,12 @@ class TestEq36Constraints(TestCase):
         """
         curves = [_curve(10.0, 40.0)]
 
-        out_of_range = ValueParameter(np.float64(90.0))
+        out_of_range = ValueParameter(90.0)
         c = TemperatureRangeConstraint(out_of_range, curves)
         registry, valuation = self._registry_with(out_of_range)
         with self.assertRaises(EleanorError):
             _ = c.apply(registry, valuation)
-        empty_after_filter = ListParameter([np.float64(1.0), np.float64(2.0)])
+        empty_after_filter = ListParameter([1.0, 2.0])
         c2 = TemperatureRangeConstraint(empty_after_filter, curves)
         registry, valuation = self._registry_with(empty_after_filter)
         with self.assertRaises(EleanorError):
@@ -156,8 +155,8 @@ class TestEq36Constraints(TestCase):
         """
         Ensure TP-curve constraint dependency properties and temperature precondition checks.
         """
-        temp = RangeParameter(np.float64(1.0), np.float64(2.0))
-        pressure = RangeParameter(np.float64(1.0), np.float64(100.0))
+        temp = RangeParameter(1.0, 2.0)
+        pressure = RangeParameter(1.0, 100.0)
         c = TPCurveConstraint(temp, pressure, [])
         self.assertEqual(c.independent_parameters, [temp])
         self.assertEqual(c.dependent_parameters, [pressure])
@@ -170,8 +169,8 @@ class TestEq36Constraints(TestCase):
         """
         Ensure apply filters candidate pressures and wraps errors when no valid pressure remains.
         """
-        temp = ValueParameter(np.float64(25.0))
-        pressure = RangeParameter(np.float64(5.0), np.float64(20.0))
+        temp = ValueParameter(25.0)
+        pressure = RangeParameter(5.0, 20.0)
         curves = [
             # 30 bar at 25 C, above the pressure window
             _curve(0.0, 100.0, 30.0),
@@ -187,9 +186,9 @@ class TestEq36Constraints(TestCase):
         self.assertIsInstance(refined, ValueParameter)
         if not isinstance(refined, ValueParameter):
             raise AssertionError("expected ValueParameter")
-        self.assertEqual(refined.value, np.float64(12.0))
+        self.assertEqual(refined.value, 12.0)
 
-        pressure_strict = RangeParameter(np.float64(50.0), np.float64(60.0))
+        pressure_strict = RangeParameter(50.0, 60.0)
         c_strict = TPCurveConstraint(temp, pressure_strict, curves)
         registry, valuation = self._registry_with(temp, pressure_strict)
         with self.assertRaises(EleanorError):
@@ -197,21 +196,21 @@ class TestEq36Constraints(TestCase):
 
     def test_constraint_volumes_are_zero(self) -> None:
         """Neither constraint owns a parameter, so neither has volume however the ones it refers to vary."""
-        temp = RangeParameter(np.float64(0.0), np.float64(100.0))
-        pressure = RangeParameter(np.float64(1.0), np.float64(500.0))
+        temp = RangeParameter(0.0, 100.0)
+        pressure = RangeParameter(1.0, 500.0)
         curves = [_curve(10.0, 40.0)]
 
         temperature_range = TemperatureRangeConstraint(temp, curves)
         self.assertEqual(temperature_range.parameters(), [])
-        self.assertEqual(temperature_range.volume(), np.float64(0.0))
+        self.assertEqual(temperature_range.volume(), 0.0)
 
         tp_curve = TPCurveConstraint(temp, pressure, curves)
         self.assertEqual(tp_curve.parameters(), [])
-        self.assertEqual(tp_curve.volume(), np.float64(0.0))
+        self.assertEqual(tp_curve.volume(), 0.0)
 
     def test_temperature_range_apply_collapses_a_normal_to_a_point(self) -> None:
         """A narrowing that leaves one temperature resolves the parameter outright."""
-        temp = NormalParameter(mean=np.float64(50.0), stddev=np.float64(10.0), a=np.float64(0.0), b=np.float64(100.0))
+        temp = NormalParameter(mean=50.0, stddev=10.0, a=0.0, b=100.0)
         curves = [_curve(100.0, 500.0)]
 
         c = TemperatureRangeConstraint(temp, curves)
@@ -221,4 +220,4 @@ class TestEq36Constraints(TestCase):
         self.assertIsInstance(refined, ValueParameter)
         if not isinstance(refined, ValueParameter):
             raise AssertionError("expected ValueParameter")
-        self.assertEqual(refined.value, np.float64(100.0))
+        self.assertEqual(refined.value, 100.0)

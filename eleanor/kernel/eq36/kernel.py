@@ -1,4 +1,5 @@
 import contextlib
+import math
 import os
 import warnings
 from collections.abc import Callable
@@ -75,7 +76,9 @@ from eq36.inputs.eq6 import (
 from eq36.outputs import Data1, Eq6Step, ParserError, ReportedError, read_data1
 from eq36.outputs.models import SolidPhase
 from eq36.outputs.pickup import RawBottomHalf
+from eq36.polynomials import FloatRange, PiecewisePolynomial
 from eq36.runners import Eq3Output, Eq6Output, chain
+from numpy.polynomial.polynomial import Polynomial
 
 import eleanor.equilibrium_space as es
 import eleanor.util as tool_room
@@ -85,31 +88,30 @@ from eleanor.equilibrium_space import AqueousSpecies, Element, EndMember, Gas, P
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.eq36.constraints import TemperatureRangeConstraint, TPCurveConstraint
 from eleanor.kernel.eq36.settings import FILTER_OPERATIONS, IOPR_8, IOPT_1, IOPT_4, JTEMP, Eq36Settings
-from eleanor.kernel.eq36.util import curve_intersects, safe_log10
 from eleanor.kernel.exceptions import EleanorKernelError, EleanorKernelWarning
 from eleanor.kernel.interface import AbstractKernel
 from eleanor.order import Order
 from eleanor.query import CompiledQuery, compile_query, evaluate
 from eleanor.typing import EleanorKwargs, StrPath
-from eleanor.util import guard_is_instance, require_float
+from eleanor.util import NAN, NEG_INF, guard_is_instance, require_float, safe_log10, safe_pow
 
 
-def _require_float(value: object, field_name: str) -> np.float64:
+def _require_float(value: object, field_name: str) -> float:
     if isinstance(value, str):
         value = value.strip().lower()
         if value in ["-inf", "inf", "+inf", "-infinity", "infinity", "+infinity"]:
-            return np.float64(value)
+            return float(value)
         msg = f"{field_name} must be a floating-point number"
         raise EleanorError(msg)
     return require_float(value, field_name)
 
 
 def _lt(value: object, condition: object, value_name: str, condition_name: str) -> bool:
-    return bool(_require_float(value, value_name) < _require_float(condition, condition_name))
+    return _require_float(value, value_name) < _require_float(condition, condition_name)
 
 
 def _le(value: object, condition: object, value_name: str, condition_name: str) -> bool:
-    return bool(_require_float(value, value_name) <= _require_float(condition, condition_name))
+    return _require_float(value, value_name) <= _require_float(condition, condition_name)
 
 
 def _eq(value: object, condition: object, value_name: str, condition_name: str) -> bool:
@@ -123,15 +125,15 @@ def _ne(value: object, condition: object, value_name: str, condition_name: str) 
     if isinstance(value, type(condition)) and isinstance(condition, type(value)):
         return value != condition
 
-    return float(_require_float(value, value_name)) != float(_require_float(condition, condition_name))
+    return _require_float(value, value_name) != _require_float(condition, condition_name)
 
 
 def _ge(value: object, condition: object, value_name: str, condition_name: str) -> bool:
-    return bool(_require_float(value, value_name) >= _require_float(condition, condition_name))
+    return _require_float(value, value_name) >= _require_float(condition, condition_name)
 
 
 def _gt(value: object, condition: object, value_name: str, condition_name: str) -> bool:
-    return bool(_require_float(value, value_name) > _require_float(condition, condition_name))
+    return _require_float(value, value_name) > _require_float(condition, condition_name)
 
 
 FILTER_CONDITIONS = {
@@ -171,6 +173,22 @@ def _matches_query(query: CompiledQuery) -> Callable[[es.Point], bool]:
         return True
 
     return condition
+
+
+def curve_intersects(curve: PiecewisePolynomial, temp_range: FloatRange, press_range: FloatRange) -> bool:
+
+    for piece in curve.pieces:
+        low, high = max(piece.domain[0], temp_range[0]), min(piece.domain[1], temp_range[1])
+        if low > high:
+            continue
+
+        critical = [
+            u for t in Polynomial(piece.coeffs).deriv().roots() if np.isreal(t) and low <= (u := float(t.real)) <= high
+        ]
+        values = [piece(x) for x in (low, high, *critical)]
+        if min(values) <= press_range[1] and max(values) >= press_range[0]:
+            return True
+    return False
 
 
 class Eq36Kernel(AbstractKernel):
@@ -243,27 +261,22 @@ class Eq36Kernel(AbstractKernel):
             _ = src.copy(dst)
 
     @override
-    def get_atomic_weight(self, element: str) -> np.float64 | None:
+    def get_atomic_weight(self, element: str) -> float | None:
         if not self._setup or len(self._data1s) == 0:
             msg = "cannot get atomic masses until the kernel is setup"
             raise EleanorError(msg)
         _, data1 = self._data1s[0]
-        weight = data1.elements.get(element)
-        return np.float64(weight) if weight is not None else None
+        return data1.elements.get(element)
 
     @override
-    def get_molar_mass(
-        self,
-        species_name: str,
-        mole_fractions: dict[str, np.float64] | None = None,
-    ) -> np.float64 | None:
+    def get_molar_mass(self, species_name: str, mole_fractions: dict[str, float] | None = None) -> float | None:
         if not self._setup or len(self._data1s) == 0:
             msg = "cannot get molar masses until the kernel is setup"
             raise EleanorError(msg)
 
         _, data1 = self._data1s[0]
         try:
-            return np.float64(data1.molar_mass(species_name, mole_fractions))
+            return data1.molar_mass(species_name, mole_fractions)
         except KeyError:
             return None
 
@@ -384,8 +397,8 @@ class Eq36Kernel(AbstractKernel):
         return point_builder
 
     def find_data1(self, vs_point: vs.Point, verbose: bool = False) -> tuple[Path, Data1]:
-        temp: np.float64 = vs_point.temperature
-        press: np.float64 = vs_point.pressure
+        temp = vs_point.temperature
+        press = vs_point.pressure
 
         d1s: list[tuple[Path, Data1]] = []
         for filepath, data1 in self._data1s:
@@ -521,7 +534,7 @@ class Eq36Kernel(AbstractKernel):
                     species=species.name,
                     constraint=Valued(
                         kind=ValueConstraint.MOLALITY,
-                        value=10**element.log_molality,
+                        value=safe_pow(10.0, element.log_molality),
                     ),
                 )
             )
@@ -599,7 +612,7 @@ class Eq36Kernel(AbstractKernel):
             Reactant(
                 name=r.name,
                 kind=PureMineral(),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.mineral_reactants
@@ -616,7 +629,7 @@ class Eq36Kernel(AbstractKernel):
                         for em in r.end_members
                     )
                 ),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.solid_solution_reactants
@@ -634,7 +647,7 @@ class Eq36Kernel(AbstractKernel):
                         for e in r.composition
                     ),
                 ),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.special_reactants
@@ -651,7 +664,7 @@ class Eq36Kernel(AbstractKernel):
                         ),
                     ),
                 ),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.element_reactants
@@ -660,7 +673,7 @@ class Eq36Kernel(AbstractKernel):
             Reactant(
                 name=r.name,
                 kind=AqueousSpeciesReactant(),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.aqueous_reactants
@@ -669,7 +682,7 @@ class Eq36Kernel(AbstractKernel):
             Reactant(
                 name=r.name,
                 kind=GasReactant(),
-                moles_remaining=10**r.log_moles,
+                moles_remaining=safe_pow(10, r.log_moles),
                 forward_rate=Relative(rate=r.titration_rate),
             )
             for r in vs_point.gas_reactants
@@ -702,7 +715,7 @@ class Eq36Kernel(AbstractKernel):
         fixed_fugacities = tuple(
             FixedFugacity(
                 gas=r.name,
-                moles_to_add=10**r.log_moles,
+                moles_to_add=safe_pow(10, r.log_moles),
                 log_fugacity=r.log_fugacity,
             )
             for r in vs_point.fixed_gas_reactants
@@ -819,109 +832,109 @@ def convert_eq3_output(output: Eq3Output) -> es.Point:
         msg = "eq3 output has no oxygen fugacity"
         raise EleanorKernelError(msg)
 
-    custom_properties: dict[str, np.float64] = {
-        "mole_fraction_water": np.float64(step.aqueous_properties.mole_fraction_water),
-        "log_gamma_water": np.float64(step.aqueous_properties.log_activity_coefficient_water),
+    custom_properties: dict[str, float] = {
+        "mole_fraction_water": step.aqueous_properties.mole_fraction_water,
+        "log_gamma_water": step.aqueous_properties.log_activity_coefficient_water,
         "log_stoichiometric_ionic_strength": safe_log10(step.aqueous_properties.stoichiometric_ionic_strength),
-        "ionic_asymmetry": np.float64(step.aqueous_properties.ionic_asymmetry),
-        "stoichiometric_ionic_asymmetry": np.float64(step.aqueous_properties.stoichiometric_ionic_asymmetry),
-        "osmotic_coefficient": np.float64(step.aqueous_properties.osmotic_coefficient),
-        "stoichiometric_osmotic_coefficient": np.float64(step.aqueous_properties.stoichiometric_osmotic_coefficient),
+        "ionic_asymmetry": step.aqueous_properties.ionic_asymmetry,
+        "stoichiometric_ionic_asymmetry": step.aqueous_properties.stoichiometric_ionic_asymmetry,
+        "osmotic_coefficient": step.aqueous_properties.osmotic_coefficient,
+        "stoichiometric_osmotic_coefficient": step.aqueous_properties.stoichiometric_osmotic_coefficient,
         "log_sum_molalities": safe_log10(step.aqueous_properties.sum_of_molalities),
         "log_sum_stoichiometric_molalities": safe_log10(step.aqueous_properties.sum_of_stoichiometric_molalities),
-        "solute_fraction": np.float64(step.aqueous_properties.solute_fraction),
-        "solvent_fraction": np.float64(step.aqueous_properties.solvent_fraction),
-        "charge_imbalance": np.float64(step.electrical_balance_totals.charge_imbalance),
-        "anions": np.float64(step.electrical_balance_totals.anions),
-        "cations": np.float64(step.electrical_balance_totals.cations),
-        "total_charge": np.float64(step.electrical_balance_totals.total_charge),
-        "mean_charge": np.float64(step.electrical_balance_totals.mean_charge),
+        "solute_fraction": step.aqueous_properties.solute_fraction,
+        "solvent_fraction": step.aqueous_properties.solvent_fraction,
+        "charge_imbalance": step.electrical_balance_totals.charge_imbalance,
+        "anions": step.electrical_balance_totals.anions,
+        "cations": step.electrical_balance_totals.cations,
+        "total_charge": step.electrical_balance_totals.total_charge,
+        "mean_charge": step.electrical_balance_totals.mean_charge,
     }
 
     if ph_scale.pe is not None:
-        custom_properties["pe"] = np.float64(ph_scale.pe)
+        custom_properties["pe"] = ph_scale.pe
     if ph_scale.Ah is not None:
-        custom_properties["Ah"] = np.float64(ph_scale.Ah)
+        custom_properties["Ah"] = ph_scale.Ah
     if step.pch is not None:
-        custom_properties["pcH"] = np.float64(step.pch)
+        custom_properties["pcH"] = step.pch
     if step.phcl is not None:
-        custom_properties["pHCl"] = np.float64(step.phcl)
+        custom_properties["pHCl"] = step.phcl
     if step.aqueous_properties.volumetric_properties is not None:
-        custom_properties["solution_volume"] = np.float64(step.aqueous_properties.volumetric_properties.volume)
+        custom_properties["solution_volume"] = step.aqueous_properties.volumetric_properties.volume
     if step.extended_alkalinity is not None:
-        custom_properties["extended_alkalinity"] = np.float64(step.extended_alkalinity.eq_per_kg_h2o)
+        custom_properties["extended_alkalinity"] = step.extended_alkalinity.eq_per_kg_h2o
 
     return es.Point(
         stage="eq3",
-        temperature=np.float64(step.conditions.temperature),
-        pressure=np.float64(step.conditions.pressure),
-        ph=np.float64(ph_scale.ph),
-        log_fo2=np.float64(step.oxygen_fugacity.log_fo2),
-        eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
-        log_activity_water=np.float64(step.aqueous_properties.log_activity_water),
+        temperature=step.conditions.temperature,
+        pressure=step.conditions.pressure,
+        ph=ph_scale.ph,
+        log_fo2=step.oxygen_fugacity.log_fo2,
+        eh=ph_scale.Eh if ph_scale.Eh is not None else NAN,
+        log_activity_water=step.aqueous_properties.log_activity_water,
         log_ionic_strength=safe_log10(step.aqueous_properties.ionic_strength),
-        solute_mass=np.float64(step.aqueous_properties.solute_mass),
-        solvent_mass=np.float64(step.aqueous_properties.solvent_mass),
-        solution_mass=np.float64(step.aqueous_properties.solution_mass),
-        tds=np.float64(step.aqueous_properties.tds_mg_kg),
+        solute_mass=step.aqueous_properties.solute_mass,
+        solvent_mass=step.aqueous_properties.solvent_mass,
+        solution_mass=step.aqueous_properties.solution_mass,
+        tds=step.aqueous_properties.tds_mg_kg,
         elements=[
             Element(
                 name=e.name,
                 log_molality=safe_log10(e.molality),
-                mass_fraction=1e-6 * np.float64(e.mass_fraction),
+                mass_fraction=1e-6 * e.mass_fraction,
             )
             for e in step.elemental_composition
         ],
         aqueous_species=[
             AqueousSpecies(
                 name=s.name,
-                log_molality=np.float64(s.log_molality),
-                log_activity=np.float64(s.log_activity),
-                log_gamma=np.float64(s.log_gamma),
+                log_molality=s.log_molality,
+                log_activity=s.log_activity,
+                log_gamma=s.log_gamma,
             )
             for s in step.aqueous_species
         ],
         pure_solids=[
             PureSolid(
                 name=s.name,
-                log_qk=np.float64(s.log_qk),
-                affinity=np.float64(s.affinity),
+                log_qk=s.log_qk,
+                affinity=s.affinity,
             )
             for s in step.pure_solid_saturation_states or []
-            if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+            if not math.isnan(s.log_qk) and not math.isnan(s.affinity)
         ],
         solid_solutions=[
             SolidSolution(
                 name=s.name,
-                log_qk=np.float64(s.log_qk),
-                affinity=np.float64(s.affinity),
+                log_qk=s.log_qk,
+                affinity=s.affinity,
                 end_members=[
                     EndMember(
                         name=em.name,
-                        log_qk=np.float64(em.log_qk),
-                        affinity=np.float64(em.affinity),
+                        log_qk=em.log_qk,
+                        affinity=em.affinity,
                     )
                     for em in s.end_members
-                    if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
+                    if not math.isnan(em.log_qk) and not math.isnan(em.affinity)
                 ],
             )
             for s in step.hypothetical_solid_solution_saturation_states or []
-            if not np.isnan(s.log_qk) and not np.isnan(s.affinity)
+            if not math.isnan(s.log_qk) and not math.isnan(s.affinity)
         ],
         gases=[
             Gas(
                 name=g.name,
-                log_fugacity=np.float64(g.log_fugacity),
+                log_fugacity=g.log_fugacity,
             )
             for g in step.fugacities or []
         ],
         redox_reactions=[
             RedoxReaction(
                 couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
-                eh=np.float64(r.Eh),
-                pe=np.float64(r.pe),
-                log_fo2=np.float64(r.log_fo2),
-                ah=np.float64(r.Ah),
+                eh=r.Eh,
+                pe=r.pe,
+                log_fo2=r.log_fo2,
+                ah=r.Ah,
             )
             for r in step.redox_reactions
         ],
@@ -945,11 +958,11 @@ def pure_solids_from_step(step: Eq6Step) -> list[PureSolid]:
     pure_solids: dict[str, PureSolid] = {
         s.name: PureSolid(
             name=s.name,
-            log_qk=np.float64(s.log_qk),
-            affinity=np.float64(s.affinity),
-            log_moles=np.float64("-inf"),
-            log_mass=np.float64("-inf"),
-            log_volume=np.float64("-inf"),
+            log_qk=s.log_qk,
+            affinity=s.affinity,
+            log_moles=NEG_INF,
+            log_mass=NEG_INF,
+            log_volume=NEG_INF,
         )
         for s in step.pure_solid_saturation_states or []
     }
@@ -959,15 +972,15 @@ def pure_solids_from_step(step: Eq6Step) -> list[PureSolid]:
             if phase.name.startswith("fix_f"):
                 pure_solids[phase.name] = PureSolid(
                     name=phase.name,
-                    log_qk=np.float64(0.0),
-                    affinity=np.float64(0.0),
-                    log_moles=np.float64("-inf"),
-                    log_mass=np.float64("-inf"),
-                    log_volume=np.float64("-inf"),
+                    log_qk=0.0,
+                    affinity=0.0,
+                    log_moles=NEG_INF,
+                    log_mass=NEG_INF,
+                    log_volume=NEG_INF,
                 )
 
             if not phase.end_members:
-                pure_solids[phase.name].log_moles = np.float64(phase.log_moles)
+                pure_solids[phase.name].log_moles = phase.log_moles
                 pure_solids[phase.name].log_mass = safe_log10(phase.mass)
                 pure_solids[phase.name].log_volume = safe_log10(phase.volume)
     except KeyError as err:
@@ -975,18 +988,18 @@ def pure_solids_from_step(step: Eq6Step) -> list[PureSolid]:
         msg = f"failed to get pure solids from eq6 step: {name!r} appears in phase summary but not saturation states"
         raise EleanorKernelError(msg) from err
 
-    return [s for s in pure_solids.values() if not np.isnan(s.log_qk) and not np.isnan(s.affinity)]
+    return [s for s in pure_solids.values() if not math.isnan(s.log_qk) and not math.isnan(s.affinity)]
 
 
 def solid_solutions_from_step(step: Eq6Step) -> list[SolidSolution]:
     solid_solutions: dict[str, SolidSolution] = {
         s.name: SolidSolution(
             name=s.name,
-            log_qk=np.float64(s.log_qk),
-            affinity=np.float64(s.affinity),
-            log_moles=np.float64("-inf"),
-            log_mass=np.float64("-inf"),
-            log_volume=np.float64("-inf"),
+            log_qk=s.log_qk,
+            affinity=s.affinity,
+            log_moles=NEG_INF,
+            log_mass=NEG_INF,
+            log_volume=NEG_INF,
             end_members=[],
         )
         for s in step.solid_solution_saturation_states or []
@@ -996,11 +1009,11 @@ def solid_solutions_from_step(step: Eq6Step) -> list[SolidSolution]:
         s.name: {
             em.name: EndMember(
                 name=em.name,
-                log_qk=np.float64(em.log_qk),
-                affinity=np.float64(em.affinity),
-                log_moles=np.float64(-np.inf),
-                log_mass=np.float64(-np.inf),
-                log_volume=np.float64(-np.inf),
+                log_qk=em.log_qk,
+                affinity=em.affinity,
+                log_moles=NEG_INF,
+                log_mass=NEG_INF,
+                log_volume=NEG_INF,
             )
             for em in s.end_members
         }
@@ -1010,24 +1023,24 @@ def solid_solutions_from_step(step: Eq6Step) -> list[SolidSolution]:
     try:
         for phase in selected_phase_summary(step):
             if phase.end_members:
-                solid_solutions[phase.name].log_moles = np.float64(phase.log_moles)
+                solid_solutions[phase.name].log_moles = phase.log_moles
                 solid_solutions[phase.name].log_mass = safe_log10(phase.mass)
                 solid_solutions[phase.name].log_volume = safe_log10(phase.volume)
                 for em in phase.end_members:
-                    end_members[phase.name][em.name].log_moles = np.float64(em.log_moles)
+                    end_members[phase.name][em.name].log_moles = em.log_moles
                     end_members[phase.name][em.name].log_mass = safe_log10(em.mass)
                     end_members[phase.name][em.name].log_volume = safe_log10(em.volume)
                 solid_solutions[phase.name].end_members = [
                     em
                     for em in end_members[phase.name].values()
-                    if not np.isnan(em.log_qk) and not np.isnan(em.affinity)
+                    if not math.isnan(em.log_qk) and not math.isnan(em.affinity)
                 ]
     except KeyError as err:
         name = err.args[0]
         msg = f"failed to get solid solutions from eq6 step: {name!r} appears in phase summary but not product phases"
         raise EleanorKernelError(msg) from err
 
-    return [s for s in solid_solutions.values() if not np.isnan(s.log_qk) and not np.isnan(s.affinity)]
+    return [s for s in solid_solutions.values() if not math.isnan(s.log_qk) and not math.isnan(s.affinity)]
 
 
 def convert_step(step: Eq6Step | ReportedError) -> es.Point:
@@ -1047,85 +1060,83 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
         msg = "eq6 output has no aqueous properties"
         raise EleanorKernelError(msg)
 
-    custom_properties: dict[str, np.float64] = {
-        "mole_fraction_water": np.float64(step.aqueous_properties.mole_fraction_water),
-        "log_gamma_water": np.float64(step.aqueous_properties.log_activity_coefficient_water),
+    custom_properties: dict[str, float] = {
+        "mole_fraction_water": step.aqueous_properties.mole_fraction_water,
+        "log_gamma_water": step.aqueous_properties.log_activity_coefficient_water,
         "log_stoichiometric_ionic_strength": safe_log10(step.aqueous_properties.stoichiometric_ionic_strength),
-        "ionic_asymmetry": np.float64(step.aqueous_properties.ionic_asymmetry),
-        "stoichiometric_ionic_asymmetry": np.float64(step.aqueous_properties.stoichiometric_ionic_asymmetry),
-        "osmotic_coefficient": np.float64(step.aqueous_properties.osmotic_coefficient),
-        "stoichiometric_osmotic_coefficient": np.float64(step.aqueous_properties.stoichiometric_osmotic_coefficient),
+        "ionic_asymmetry": step.aqueous_properties.ionic_asymmetry,
+        "stoichiometric_ionic_asymmetry": step.aqueous_properties.stoichiometric_ionic_asymmetry,
+        "osmotic_coefficient": step.aqueous_properties.osmotic_coefficient,
+        "stoichiometric_osmotic_coefficient": step.aqueous_properties.stoichiometric_osmotic_coefficient,
         "log_sum_molalities": safe_log10(step.aqueous_properties.sum_of_molalities),
         "log_sum_stoichiometric_molalities": safe_log10(step.aqueous_properties.sum_of_stoichiometric_molalities),
-        "solute_fraction": np.float64(step.aqueous_properties.solute_fraction),
-        "solvent_fraction": np.float64(step.aqueous_properties.solvent_fraction),
+        "solute_fraction": step.aqueous_properties.solute_fraction,
+        "solvent_fraction": step.aqueous_properties.solvent_fraction,
     }
 
     if ph_scale.pe is not None:
-        custom_properties["pe"] = np.float64(ph_scale.pe)
+        custom_properties["pe"] = ph_scale.pe
     if ph_scale.Ah is not None:
-        custom_properties["Ah"] = np.float64(ph_scale.Ah)
+        custom_properties["Ah"] = ph_scale.Ah
     if step.pch is not None:
-        custom_properties["pcH"] = np.float64(step.pch)
+        custom_properties["pcH"] = step.pch
     if step.phcl is not None:
-        custom_properties["pHCl"] = np.float64(step.phcl)
+        custom_properties["pHCl"] = step.phcl
     if step.solid_mass_balance is not None:
-        custom_properties["solid_mass_created"] = np.float64(step.solid_mass_balance.mass_created)
-        custom_properties["solid_mass_destroyed"] = np.float64(step.solid_mass_balance.mass_destroyed)
-        custom_properties["solid_mass_change"] = np.float64(step.solid_mass_balance.mass_change)
-        custom_properties["solid_volume_created"] = np.float64(step.solid_mass_balance.volume_created)
-        custom_properties["solid_volume_destroyed"] = np.float64(step.solid_mass_balance.volume_destroyed)
-        custom_properties["solid_volume_change"] = np.float64(step.solid_mass_balance.volume_change)
+        custom_properties["solid_mass_created"] = step.solid_mass_balance.mass_created
+        custom_properties["solid_mass_destroyed"] = step.solid_mass_balance.mass_destroyed
+        custom_properties["solid_mass_change"] = step.solid_mass_balance.mass_change
+        custom_properties["solid_volume_created"] = step.solid_mass_balance.volume_created
+        custom_properties["solid_volume_destroyed"] = step.solid_mass_balance.volume_destroyed
+        custom_properties["solid_volume_change"] = step.solid_mass_balance.volume_change
     if step.aqueous_solution_charge_balance is not None:
-        custom_properties["actual_charge_imbalance"] = np.float64(
-            step.aqueous_solution_charge_balance.actual_charge_imbalance_eq
-        )
-        custom_properties["expected_charge_imbalance"] = np.float64(
+        custom_properties["actual_charge_imbalance"] = step.aqueous_solution_charge_balance.actual_charge_imbalance_eq
+        custom_properties["expected_charge_imbalance"] = (
             step.aqueous_solution_charge_balance.expected_charge_imbalance_eq
         )
-        custom_properties["charge_discrepancy"] = np.float64(step.aqueous_solution_charge_balance.charge_discrepancy_eq)
-        custom_properties["sigma"] = np.float64(step.aqueous_solution_charge_balance.sigma_equivalents_eq)
-        custom_properties["relative_charge_discrepancy"] = np.float64(
+        custom_properties["charge_discrepancy"] = step.aqueous_solution_charge_balance.charge_discrepancy_eq
+        custom_properties["sigma"] = step.aqueous_solution_charge_balance.sigma_equivalents_eq
+        custom_properties["relative_charge_discrepancy"] = (
             step.aqueous_solution_charge_balance.relative_charge_discrepancy
         )
     if step.extended_alkalinity is not None:
-        custom_properties["extended_alkalinity"] = np.float64(step.extended_alkalinity.eq_per_kg_h2o)
+        custom_properties["extended_alkalinity"] = step.extended_alkalinity.eq_per_kg_h2o
     if step.aqueous_properties.volumetric_properties is not None:
-        custom_properties["solution_volume"] = np.float64(step.aqueous_properties.volumetric_properties.volume)
+        custom_properties["solution_volume"] = step.aqueous_properties.volumetric_properties.volume
 
     # DGM: This is a temporary placeholder. The new parsers do not parse overall
     #      affinity, so we are explicitly setting to avoid KeyErrors down the
     #      line.
-    custom_properties["overall_affinity"] = np.float64(0.0)
+    custom_properties["overall_affinity"] = 0.0
 
     return es.Point(
         stage="eq6",
         log_xi=safe_log10(step.conditions.xi),
-        temperature=np.float64(step.conditions.temperature),
-        pressure=np.float64(step.conditions.pressure),
-        ph=np.float64(ph_scale.ph),
-        eh=np.float64(ph_scale.Eh if ph_scale.Eh is not None else np.nan),
-        log_fo2=np.float64(step.oxygen_fugacity.log_fo2),
-        log_activity_water=np.float64(step.aqueous_properties.log_activity_water),
+        temperature=step.conditions.temperature,
+        pressure=step.conditions.pressure,
+        ph=ph_scale.ph,
+        eh=ph_scale.Eh if ph_scale.Eh is not None else NAN,
+        log_fo2=step.oxygen_fugacity.log_fo2,
+        log_activity_water=step.aqueous_properties.log_activity_water,
         log_ionic_strength=safe_log10(step.aqueous_properties.ionic_strength),
-        solute_mass=np.float64(step.aqueous_properties.solute_mass),
-        solvent_mass=np.float64(step.aqueous_properties.solvent_mass),
-        solution_mass=np.float64(step.aqueous_properties.solution_mass),
-        tds=np.float64(step.aqueous_properties.tds_mg_kg),
+        solute_mass=step.aqueous_properties.solute_mass,
+        solvent_mass=step.aqueous_properties.solvent_mass,
+        solution_mass=step.aqueous_properties.solution_mass,
+        tds=step.aqueous_properties.tds_mg_kg,
         elements=[
             Element(
                 name=e.name,
                 log_molality=safe_log10(e.molality),
-                mass_fraction=1e-6 * np.float64(e.mass_fraction),
+                mass_fraction=1e-6 * e.mass_fraction,
             )
             for e in step.elemental_composition or []
         ],
         aqueous_species=[
             AqueousSpecies(
                 name=s.name,
-                log_molality=np.float64(s.log_molality),
-                log_activity=np.float64(s.log_activity),
-                log_gamma=np.float64(s.log_gamma),
+                log_molality=s.log_molality,
+                log_activity=s.log_activity,
+                log_gamma=s.log_gamma,
             )
             for s in step.aqueous_species or []
         ],
@@ -1134,15 +1145,15 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
         gases=[
             Gas(
                 name=g.name,
-                log_fugacity=np.float64(g.log_fugacity),
+                log_fugacity=g.log_fugacity,
             )
             for g in step.fugacities or []
         ],
         reactants=[
             es.Reactant(
                 name=r.name,
-                affinity=np.float64(0.0),
-                relative_rate=np.float64(0.0),
+                affinity=0.0,
+                relative_rate=0.0,
                 log_moles_reacted=safe_log10(r.delta_moles),
                 log_moles_remaining=safe_log10(r.moles),
                 log_mass_reacted=safe_log10(r.delta_mass),
@@ -1153,14 +1164,14 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
         redox_reactions=[
             RedoxReaction(
                 couple=r.couple if isinstance(r.couple, str) else f"{r.couple[0]}/{r.couple[1]}",
-                eh=np.float64(r.Eh),
-                pe=np.float64(r.pe),
-                log_fo2=np.float64(r.log_fo2),
-                ah=np.float64(r.Ah),
+                eh=r.Eh,
+                pe=r.pe,
+                log_fo2=r.log_fo2,
+                ah=r.Ah,
             )
             for r in step.redox_reactions or []
         ],
-        reactant_mass_reacted=np.float64(step.reactant_mass_destroyed or 0.0),
-        reactant_mass_remaining=np.float64(step.reactant_mass_remaining or 0.0),
+        reactant_mass_reacted=step.reactant_mass_destroyed or 0.0,
+        reactant_mass_remaining=step.reactant_mass_remaining or 0.0,
         custom_properties=cast("dict[str, object]", custom_properties),
     )

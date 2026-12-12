@@ -4,8 +4,6 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Self, cast
 
-import numpy as np
-
 from eleanor.equilibrium_space import Point
 from eleanor.exceptions import EleanorError
 from eleanor.kernel.exceptions import EleanorKernelError
@@ -16,9 +14,9 @@ from eleanor.util import require_opt_path
 FILTER_OPERATIONS = frozenset(["lt", "le", "eq", "ne", "ge", "gt"])
 
 
-def _get_float(cfg: dict[str, object], key: str, default: np.float64 | float) -> np.float64:
-    """Read ``key`` from ``cfg`` and coerce to ``np.float64``, using ``default`` if missing."""
-    return np.float64(cast(int | float | str, cfg.get(key, default)))
+def _get_float(cfg: dict[str, object], key: str, default: float) -> float:
+    """Read ``key`` from ``cfg`` and coerce to ``float``, using ``default`` if missing."""
+    return float(cast(int | float | str, cfg.get(key, default)))
 
 
 def _get_int(cfg: dict[str, object], key: str, default: int) -> int:
@@ -636,28 +634,28 @@ class Eq3Settings:
 @dataclass
 class Eq6Settings:
     jtemp: JTEMP = JTEMP.CONSTANT_T
-    ttk1: np.float64 = field(default_factory=lambda: np.float64(0))
-    ttk2: np.float64 = field(default_factory=lambda: np.float64(0))
-    xi_min: np.float64 = field(default_factory=lambda: np.float64(0))
-    xi_max: np.float64 = field(default_factory=lambda: np.float64(100))
-    time_min: np.float64 = field(default_factory=lambda: np.float64(0))
-    time_max: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    ph_min: np.float64 = field(default_factory=lambda: np.float64(-1e38))
-    ph_max: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    eh_min: np.float64 = field(default_factory=lambda: np.float64(-1e38))
-    eh_max: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    log_fo2_min: np.float64 = field(default_factory=lambda: np.float64(-1e38))
-    log_fo2_max: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    aw_min: np.float64 = field(default_factory=lambda: np.float64(-1e38))
-    aw_max: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    xi_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    log_xi_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    time_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    log_time_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    ph_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    eh_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    log_fo2_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
-    aw_print_interval: np.float64 = field(default_factory=lambda: np.float64(1e38))
+    ttk1: float = 0.0
+    ttk2: float = 0.0
+    xi_min: float = 0.0
+    xi_max: float = 100.0
+    time_min: float = 0.0
+    time_max: float = 1e38
+    ph_min: float = -1e38
+    ph_max: float = 1e38
+    eh_min: float = -1e38
+    eh_max: float = 1e38
+    log_fo2_min: float = -1e38
+    log_fo2_max: float = 1e38
+    aw_min: float = -1e38
+    aw_max: float = 1e38
+    xi_print_interval: float = 1e38
+    log_xi_print_interval: float = 1e38
+    time_print_interval: float = 1e38
+    log_time_print_interval: float = 1e38
+    ph_print_interval: float = 1e38
+    eh_print_interval: float = 1e38
+    log_fo2_print_interval: float = 1e38
+    aw_print_interval: float = 1e38
     steps_print_interval: int = 10000
     iopt_1: IOPT_1 = IOPT_1.CLOSED_SYS
     iopt_2: IOPT_2 = IOPT_2.ARBITRARY_KINETICS

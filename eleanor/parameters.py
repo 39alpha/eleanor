@@ -1,24 +1,25 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import cycle, islice
-from typing import Self, cast, override
+from typing import TYPE_CHECKING, Self, cast, override
 
-import numpy as np
 import numpy.typing as npt
 from numpy.random import Generator
 
 from eleanor.exceptions import EleanorError
-from eleanor.util import convert_to_number
+from eleanor.util import NEG_INF, POS_INF, convert_to_number
 
-type ParameterScalar = int | float | np.float64 | str | bool
+if TYPE_CHECKING:
+    import numpy as np
+
+type ParameterScalar = int | float | str | bool
 type ParameterSource = dict[str, object] | list[ParameterScalar] | ParameterScalar
 type ParameterOrSource = Parameter | ParameterSource
 
-NEG_INF = np.float64(-np.inf)
-POS_INF = np.float64(np.inf)
-SIGMA_SPAN = np.float64(6.0)
+SIGMA_SPAN = 6.0
 
 
 def load_parameter(param: ParameterOrSource) -> Parameter:
@@ -28,24 +29,28 @@ def load_parameter(param: ParameterOrSource) -> Parameter:
     return Parameter.load(param)
 
 
-def _as_float(value: object) -> np.float64:
-    return np.float64(convert_to_number(cast(int | float | np.floating | str, value)))
+def _as_float(value: object) -> float:
+    return float(convert_to_number(cast(int | float | str, value)))
 
 
 def _as_float_array(values: object) -> npt.NDArray[np.float64]:
+    import numpy as np
+
     return np.atleast_1d(np.asarray(values, dtype=np.float64))
 
 
 def _as_int_array(values: object) -> npt.NDArray[np.int_]:
+    import numpy as np
+
     return np.atleast_1d(np.asarray(values, dtype=np.int_))
 
 
-def parameter_space_volume(parameters: Iterable[Parameter]) -> np.float64:
+def parameter_space_volume(parameters: Iterable[Parameter]) -> float:
     volumes = [p.volume() for p in parameters if not isinstance(p, ValueParameter)]
     if not volumes:
-        return np.float64(0.0)
+        return 0.0
 
-    return np.prod(volumes)
+    return math.prod(volumes)
 
 
 @dataclass
@@ -55,12 +60,12 @@ class Parameter(ABC):
         return False
 
     @abstractmethod
-    def range(self) -> tuple[np.float64, np.float64]:
-        return (np.float64(0), np.float64(0))
+    def range(self) -> tuple[float, float]:
+        return (0.0, 0.0)
 
     @abstractmethod
-    def volume(self) -> np.float64:
-        return np.float64(0.0)
+    def volume(self) -> float:
+        return 0.0
 
     @abstractmethod
     def random(self, size: int = 1, rng: Generator | None = None) -> list[ValueParameter]:
@@ -74,7 +79,7 @@ class Parameter(ABC):
         new = cls(*args, **kwargs)
         return Parameter.refine(new)
 
-    def fix(self, value: np.float64) -> Parameter:
+    def fix(self, value: float) -> Parameter:
         return self.restrict(ValueParameter, value)
 
     @staticmethod
@@ -102,8 +107,8 @@ class Parameter(ABC):
         elif "mean" in raw:
             mean = _as_float(raw["mean"])
             stddev = _as_float(raw["stddev"]) if "stddev" in raw else None
-            a = _as_float(raw["min"]) if "min" in raw else np.float64(-np.inf)
-            b = _as_float(raw["max"]) if "max" in raw else np.float64(np.inf)
+            a = _as_float(raw["min"]) if "min" in raw else NEG_INF
+            b = _as_float(raw["max"]) if "max" in raw else POS_INF
             parameter = NormalParameter(mean, stddev=stddev, a=a, b=b)
         elif "min" in raw and "max" in raw:
             parameter = RangeParameter(_as_float(raw["min"]), _as_float(raw["max"]))
@@ -124,21 +129,21 @@ class Parameter(ABC):
 
 @dataclass
 class ValueParameter(Parameter):
-    value: np.float64
+    value: float
 
     @override
     def in_domain(self, parameter: Parameter) -> bool:
         if not isinstance(parameter, ValueParameter):
             return False
-        return bool(parameter.value == self.value)
+        return parameter.value == self.value
 
     @override
-    def range(self) -> tuple[np.float64, np.float64]:
+    def range(self) -> tuple[float, float]:
         return self.value, self.value
 
     @override
-    def volume(self) -> np.float64:
-        return np.float64(0.0)
+    def volume(self) -> float:
+        return 0.0
 
     @override
     def random(self, size: int = 1, rng: Generator | None = None) -> list[Self]:
@@ -154,13 +159,13 @@ _ = Parameter.register(ValueParameter)
 
 @dataclass(init=False)
 class RangeParameter(Parameter):
-    min: np.float64
-    max: np.float64
+    min: float
+    max: float
 
-    def __init__(self, a: np.float64, b: np.float64) -> None:
+    def __init__(self, a: float, b: float) -> None:
         super().__init__()
-        self.min = np.float64(min(a, b))
-        self.max = np.float64(max(a, b))
+        self.min = min(a, b)
+        self.max = max(a, b)
 
     @property
     def bounds(self) -> tuple[ValueParameter, ValueParameter]:
@@ -169,7 +174,7 @@ class RangeParameter(Parameter):
     @override
     def in_domain(self, parameter: Parameter) -> bool:
         if isinstance(parameter, ValueParameter):
-            return bool(self.min <= parameter.value <= self.max)
+            return self.min <= parameter.value <= self.max
         if isinstance(parameter, (RangeParameter, NormalParameter)):
             return all(self.in_domain(b) for b in parameter.bounds)
         if isinstance(parameter, ListParameter):
@@ -178,11 +183,11 @@ class RangeParameter(Parameter):
         return False
 
     @override
-    def range(self) -> tuple[np.float64, np.float64]:
+    def range(self) -> tuple[float, float]:
         return self.min, self.max
 
     @override
-    def volume(self) -> np.float64:
+    def volume(self) -> float:
         return self.max - self.min
 
     @override
@@ -190,12 +195,14 @@ class RangeParameter(Parameter):
         from scipy.stats import uniform
 
         values = _as_float_array(uniform.rvs(loc=self.min, scale=self.volume(), size=size, random_state=rng))
-        return [ValueParameter(cast(np.float64, values[i])) for i in range(values.size)]
+        return [ValueParameter(float(values[i])) for i in range(values.size)]
 
     @override
     def lattice(self, size: int = 2) -> list[ValueParameter]:
+        import numpy as np
+
         values = _as_float_array(np.linspace(self.min, self.max, num=size))
-        return [ValueParameter(cast(np.float64, values[i])) for i in range(values.size)]
+        return [ValueParameter(float(values[i])) for i in range(values.size)]
 
 
 _ = Parameter.register(RangeParameter)
@@ -203,9 +210,9 @@ _ = Parameter.register(RangeParameter)
 
 @dataclass
 class ListParameter(Parameter):
-    values: list[np.float64]
+    values: list[float]
 
-    def __init__(self, values: list[np.float64]) -> None:
+    def __init__(self, values: list[float]) -> None:
         if not values:
             msg = "cannot create the empty ListParameter"
             raise EleanorError(msg)
@@ -229,12 +236,12 @@ class ListParameter(Parameter):
         return False
 
     @override
-    def range(self) -> tuple[np.float64, np.float64]:
+    def range(self) -> tuple[float, float]:
         return min(self.values), max(self.values)
 
     @override
-    def volume(self) -> np.float64:
-        return np.float64(len(self.values))
+    def volume(self) -> float:
+        return float(len(self.values))
 
     @override
     def random(self, size: int = 1, rng: Generator | None = None) -> list[ValueParameter]:
@@ -253,32 +260,32 @@ _ = Parameter.register(ListParameter)
 
 @dataclass
 class NormalParameter(Parameter):
-    mean: np.float64
-    stddev: np.float64
-    min: np.float64
-    max: np.float64
+    mean: float
+    stddev: float
+    min: float
+    max: float
 
     def __init__(
         self,
-        mean: np.float64,
-        stddev: np.float64 | None = None,
-        a: np.float64 = NEG_INF,
-        b: np.float64 = POS_INF,
+        mean: float,
+        stddev: float | None = None,
+        a: float = NEG_INF,
+        b: float = POS_INF,
     ) -> None:
         super().__init__()
         self.mean = mean
-        self.min = np.float64(min(a, b))
-        self.max = np.float64(max(a, b))
+        self.min = min(a, b)
+        self.max = max(a, b)
 
         if stddev is None:
-            if np.isinf(self.min) or np.isinf(self.max):
-                self.stddev = np.float64(1.0)
+            if math.isinf(self.min) or math.isinf(self.max):
+                self.stddev = 1.0
             else:
                 self.stddev = (self.max - self.min) / SIGMA_SPAN
         else:
             self.stddev = stddev
 
-        if not np.isfinite(self.stddev):
+        if not math.isfinite(self.stddev):
             msg = "cannot create a NormalParameter with a non-finite stddev"
             raise EleanorError(msg)
 
@@ -293,7 +300,7 @@ class NormalParameter(Parameter):
     @override
     def in_domain(self, parameter: Parameter) -> bool:
         if isinstance(parameter, ValueParameter):
-            return bool(self.min <= parameter.value <= self.max)
+            return self.min <= parameter.value <= self.max
         if isinstance(parameter, (RangeParameter, NormalParameter)):
             return all(self.in_domain(b) for b in parameter.bounds)
         if isinstance(parameter, ListParameter):
@@ -302,15 +309,15 @@ class NormalParameter(Parameter):
         return False
 
     @override
-    def range(self) -> tuple[np.float64, np.float64]:
+    def range(self) -> tuple[float, float]:
         return (self.min, self.max)
 
     @override
-    def volume(self) -> np.float64:
+    def volume(self) -> float:
         if self.stddev == 0 or self.min == self.max:
-            return np.float64(0.0)
+            return 0.0
 
-        if np.isinf(self.min) and np.isinf(self.max):
+        if math.isinf(self.min) and math.isinf(self.max):
             return SIGMA_SPAN * self.stddev
 
         a = (self.min - self.mean) / self.stddev
@@ -320,7 +327,7 @@ class NormalParameter(Parameter):
 
         alpha = _as_float(norm.cdf(-SIGMA_SPAN / 2))
         interval = _as_float_array(truncnorm.ppf([alpha, 1 - alpha], a, b, loc=self.mean, scale=self.stddev))
-        return cast(np.float64, interval[1]) - cast(np.float64, interval[0])
+        return float(interval[1]) - float(interval[0])
 
     @override
     def random(self, size: int = 1, rng: Generator | None = None) -> list[ValueParameter]:
@@ -329,7 +336,7 @@ class NormalParameter(Parameter):
         if self.stddev == 0 or self.min == self.max:
             value = min(max(self.mean, self.min), self.max)
             draws = [value for _ in range(size)]
-        elif np.isinf(self.min) and np.isinf(self.max):
+        elif math.isinf(self.min) and math.isinf(self.max):
             draws = norm.rvs(loc=self.mean, scale=self.stddev, size=size, random_state=rng)
         else:
             a = (self.min - self.mean) / self.stddev
@@ -337,7 +344,7 @@ class NormalParameter(Parameter):
             draws = truncnorm.rvs(a, b, loc=self.mean, scale=self.stddev, size=size, random_state=rng)
 
         samples = _as_float_array(draws)
-        return [ValueParameter(cast(np.float64, samples[i])) for i in range(samples.size)]
+        return [ValueParameter(float(samples[i])) for i in range(samples.size)]
 
     @override
     def lattice(self, size: int = 2) -> list[ValueParameter]:
@@ -345,11 +352,12 @@ class NormalParameter(Parameter):
             value = min(max(self.mean, self.min), self.max)
             return [ValueParameter(value) for _ in range(size)]
 
+        import numpy as np
         from scipy.stats import norm, truncnorm
 
         u = _as_float_array(np.linspace(0, 1, num=size + 2)[1:-1])
 
-        if np.isinf(self.min) and np.isinf(self.max):
+        if math.isinf(self.min) and math.isinf(self.max):
             vals: npt.NDArray[np.floating] = norm.ppf(u, loc=self.mean, scale=self.stddev)
             values = _as_float_array(vals)
         else:
@@ -358,7 +366,7 @@ class NormalParameter(Parameter):
             vals: npt.NDArray[np.floating] = truncnorm.ppf(u, a, b, loc=self.mean, scale=self.stddev)
             values = _as_float_array(vals)
 
-        return [ValueParameter(cast(np.float64, values[i])) for i in range(values.size)]
+        return [ValueParameter(float(values[i])) for i in range(values.size)]
 
 
 _ = Parameter.register(NormalParameter)

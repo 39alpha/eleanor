@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import cast
 
-import numpy as np
 import psycopg
 from psycopg import sql
 
@@ -15,6 +14,7 @@ from eleanor.output import ErrorInfo
 from eleanor.output.postgres.persistence import connection, converters, migrations, queries, schema
 from eleanor.output.postgres.persistence.converters import OrderRecord, ScratchEntry
 from eleanor.output.postgres.settings import PostgresDatabaseSettings, PostgresSinkSettings
+from eleanor.util import NEG_INF
 
 
 def setup_schema(config: PostgresDatabaseSettings) -> None:
@@ -69,7 +69,7 @@ def bulk_load_window(
         yield
 
 
-def _passes_filter(value: np.float64, threshold: float, write_unformed: bool) -> bool:
+def _passes_filter(value: float, threshold: float, write_unformed: bool) -> bool:
     """Return True when ``value`` should be written to the database.
 
     The condition ``(write_unformed or value > -inf) and value >= threshold``
@@ -85,7 +85,7 @@ def _passes_filter(value: np.float64, threshold: float, write_unformed: bool) ->
       ``nan >= threshold`` return ``False`` under IEEE 754, so no
       special-casing is needed.
     """
-    return bool((write_unformed or value > np.float64(-np.inf)) and value >= threshold)
+    return (write_unformed or value > NEG_INF) and value >= threshold
 
 
 # Threshold above which :func:`_bulk_insert` switches from ``executemany``
@@ -379,7 +379,7 @@ def _insert_es_subtree(
             converters.es_pure_solid_to_row(ps, es_id)
             for ps in es.pure_solids
             if _passes_filter(
-                ps.log_moles if ps.log_moles is not None else np.float64(-np.inf),
+                ps.log_moles if ps.log_moles is not None else NEG_INF,
                 min_log_moles,
                 write_unformed,
             )
@@ -396,7 +396,7 @@ def _insert_es_subtree(
             ss
             for ss in es.solid_solutions
             if _passes_filter(
-                ss.log_moles if ss.log_moles is not None else np.float64(-np.inf),
+                ss.log_moles if ss.log_moles is not None else NEG_INF,
                 min_log_moles,
                 write_unformed,
             )

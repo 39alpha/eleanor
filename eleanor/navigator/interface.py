@@ -1,8 +1,7 @@
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
-
-import numpy as np
 
 from eleanor.exceptions import EleanorError
 from eleanor.util import guard_is_float, guard_is_int
@@ -41,7 +40,7 @@ class SampleDensity(SimulationSize):
 
     def __init__(self, density: float) -> None:
         guard_is_float(density, "density")
-        if not np.isfinite(density):
+        if not math.isfinite(density):
             msg = "density must be finite"
             raise EleanorError(msg)
 

@@ -5,11 +5,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self, cast, final, override
 
-import numpy as np
-
 from eleanor.exceptions import EleanorError, EleanorWarning
 from eleanor.parameters import Parameter, ParameterOrSource, ValueParameter, load_parameter, parameter_space_volume
-from eleanor.util import require, require_dict, require_str
+from eleanor.util import isclose, require, require_dict, require_str
 
 
 class ReactantType(StrEnum):
@@ -66,7 +64,7 @@ class AbstractReactant(ABC):
 
         return reactant(raw, name)
 
-    def volume(self) -> np.float64:
+    def volume(self) -> float:
         return parameter_space_volume(self.parameters())
 
 
@@ -306,7 +304,7 @@ class SolidSolutionReactant(TitratedReactant):
         super().__init__(name=name, type=ReactantType.SOLID_SOLUTION, amount=amount, titration_rate=titration_rate)
         end_members = {k: load_parameter(v) for k, v in end_members.items()}
 
-        fraction = np.float64(0.0)
+        fraction = 0.0
         for em_name, param in end_members.items():
             if not isinstance(param, ValueParameter):
                 msg = f"solid solution {self.name!r} end member {em_name!r} has a non-value parameter; list and range parameters are not supported yet"
@@ -316,7 +314,7 @@ class SolidSolutionReactant(TitratedReactant):
                 raise EleanorError(msg)
             fraction += param.value
 
-        if not np.isclose(fraction, 1.0):
+        if not isclose(fraction, 1.0):
             msg = f"solid solution {self.name!r} end member fractions sum to {fraction}; must sum to 1.0"
             raise EleanorError(msg)
 
@@ -387,7 +385,7 @@ class CombinedReactantComponent:
         if fraction.value < 0.0 or fraction.value > 1.0:
             msg = f"combined component {self.name!r} has a value {fraction.value}; must be between 0 and 1 inclusive"
             raise EleanorError(msg)
-        if np.isclose(fraction.value, 0.0) or np.isclose(fraction.value, 1.0):
+        if isclose(fraction.value, 0.0) or isclose(fraction.value, 1.0):
             msg = f"combined component {self.name!r} has a value {fraction.value}; that might be a mistake"
             warnings.warn(msg, EleanorWarning, stacklevel=2)
 
@@ -530,8 +528,8 @@ class CombinedReactant(TitratedReactant):
             )
             warnings.warn(msg, EleanorWarning, stacklevel=2)
 
-        fraction = np.float64(sum(c.fraction.value for c in components.values()))
-        if not np.isclose(fraction, 1.0):
+        fraction = sum(c.fraction.value for c in components.values())
+        if not isclose(fraction, 1.0):
             msg = f"combined reactant {self.name!r} component fractions sum to {fraction}; must sum to 1.0"
             raise EleanorError(msg)
 

@@ -4,8 +4,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Unpack
 
-    import numpy as np
-
     import eleanor.equilibrium_space as es
     import eleanor.variable_space as vs
     from eleanor.constraints.point_builder import PointBuilder
@@ -41,15 +39,11 @@ class AbstractKernel(ABC):
         _ = dir
         _ = kwargs
 
-    def get_atomic_weight(self, element: str) -> np.float64 | None:
+    def get_atomic_weight(self, element: str) -> float | None:
         _ = element
         return None
 
-    def get_molar_mass(
-        self,
-        species_name: str,
-        mole_fractions: dict[str, np.float64] | None = None,
-    ) -> np.float64 | None:
+    def get_molar_mass(self, species_name: str, mole_fractions: dict[str, float] | None = None) -> float | None:
         _ = species_name
         _ = mole_fractions
         return None

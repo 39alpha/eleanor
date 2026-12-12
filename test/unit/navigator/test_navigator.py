@@ -5,7 +5,6 @@ from typing import cast, final, override
 from unittest import TestCase, mock
 
 import eleanor.variable_space as vs
-import numpy as np
 import pytest
 from eleanor.exceptions import EleanorError
 from eleanor.kernel import AbstractKernel
@@ -318,8 +317,8 @@ class TestNavigator(TestCase):
 
         order = mock.Mock()
         order.parameters.return_value = [
-            ValueParameter(np.float64(1)),
-            RangeParameter(np.float64(0), np.float64(1)),
+            ValueParameter(1.0),
+            RangeParameter(0.0, 1.0),
         ]
         order.dimensions.side_effect = lambda: Order.dimensions(order)
         nav2 = DummyLatticeNavigator()
@@ -422,7 +421,7 @@ class TestSimulationSize(TestCase):
 
 def _order(*, dimensions: int = 1, volume: float = 1.0) -> Order:
     """Produce an order-like stand-in exposing only ``dimensions``, ``volume`` and ``rng``."""
-    return cast(Order, SimpleNamespace(dimensions=lambda: dimensions, volume=lambda: np.float64(volume), rng=None))
+    return cast(Order, SimpleNamespace(dimensions=lambda: dimensions, volume=lambda: float(volume), rng=None))
 
 
 @pytest.mark.parametrize("count", [1, 2, 17, 1_000_000])

@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 
-import numpy as np
 import pytest
 from click.testing import CliRunner
 from eleanor.cli import main
@@ -36,7 +35,7 @@ def _invoke_volume(runner: CliRunner, path: Path, *args: str):
 
 def _mock_volume(mocker: MockerFixture, volume: float):
     order = mocker.create_autospec(Order, instance=True)
-    order.volume.return_value = np.float64(volume)
+    order.volume.return_value = float(volume)
     return mocker.patch("eleanor.cli.order.load_order", return_value=order)
 
 

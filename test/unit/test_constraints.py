@@ -1,8 +1,8 @@
+import math
 from types import SimpleNamespace
 from typing import cast, final, override
 from unittest import TestCase, mock
 
-import numpy as np
 from eleanor.config.constraint import ConstraintConfig
 from eleanor.config.kernel import KernelConfig
 from eleanor.constraints.interface import (
@@ -13,7 +13,7 @@ from eleanor.constraints.interface import (
     resolve_parameter,
 )
 from eleanor.constraints.point_builder import PointBuilder
-from eleanor.exceptions import EleanorError
+from eleanor.exceptions import EleanorError, EleanorWarning
 from eleanor.kernel.settings import KernelSettings
 from eleanor.order import Order, Suppression
 from eleanor.parameters import (
@@ -44,7 +44,7 @@ class EchoConstraint(AbstractConstraint):
     Test helper that fixes one dependent parameter to a chosen value.
     """
 
-    def __init__(self, independent: Parameter, dependent: Parameter, value: np.float64) -> None:
+    def __init__(self, independent: Parameter, dependent: Parameter, value: float) -> None:
         self._independent = independent
         self._dependent = dependent
         self._value = value
@@ -132,12 +132,12 @@ class TestConstraints(TestCase):
         """
         Ensure dependency checks and resolution gatekeeping behave as expected.
         """
-        p_ind = ValueParameter(np.float64(1.0))
-        p_dep = RangeParameter(np.float64(0.0), np.float64(10.0))
+        p_ind = ValueParameter(1.0)
+        p_dep = RangeParameter(0.0, 10.0)
         registry = ParameterRegistry()
         registry.add_parameters([p_ind, p_dep])
         valuation = registry.valuation()
-        constraint = EchoConstraint(p_ind, p_dep, np.float64(2.5))
+        constraint = EchoConstraint(p_ind, p_dep, 2.5)
 
         self.assertTrue(constraint.depends_on(p_ind))
         self.assertTrue(constraint.constrains(p_dep))
@@ -154,12 +154,12 @@ class TestConstraints(TestCase):
         """
         Ensure resolving with unresolved independent parameters raises.
         """
-        p_ind = RangeParameter(np.float64(0.0), np.float64(1.0))
-        p_dep = RangeParameter(np.float64(0.0), np.float64(1.0))
+        p_ind = RangeParameter(0.0, 1.0)
+        p_dep = RangeParameter(0.0, 1.0)
         registry = ParameterRegistry()
         registry.add_parameters([p_ind, p_dep])
         valuation = registry.valuation()
-        constraint = EchoConstraint(p_ind, p_dep, np.float64(0.5))
+        constraint = EchoConstraint(p_ind, p_dep, 0.5)
 
         self.assertFalse(constraint.is_resolvable(registry, valuation))
         with self.assertRaises(Exception):
@@ -194,27 +194,27 @@ class TestConstraints(TestCase):
         """
         Verify each Transform variant's forward and inverse are mutual inverses.
         """
-        x = np.float64(2.0)
+        x = 2.0
         for transform in Transform:
             y = transform.forward(x)
             x_round = transform.inverse(y)
             self.assertAlmostEqual(float(x_round), float(x), places=10)
 
-        self.assertAlmostEqual(float(Transform.IDENTITY.forward(np.float64(3.0))), 3.0)
-        self.assertAlmostEqual(float(Transform.LOG10.forward(np.float64(100.0))), 2.0)
-        self.assertAlmostEqual(float(Transform.POW10.forward(np.float64(2.0))), 100.0)
-        self.assertAlmostEqual(float(Transform.LOG10.inverse(np.float64(2.0))), 100.0)
-        self.assertAlmostEqual(float(Transform.POW10.inverse(np.float64(100.0))), 2.0)
+        self.assertAlmostEqual(float(Transform.IDENTITY.forward(3.0)), 3.0)
+        self.assertAlmostEqual(float(Transform.LOG10.forward(100.0)), 2.0)
+        self.assertAlmostEqual(float(Transform.POW10.forward(2.0)), 100.0)
+        self.assertAlmostEqual(float(Transform.LOG10.inverse(2.0)), 100.0)
+        self.assertAlmostEqual(float(Transform.POW10.inverse(100.0)), 2.0)
 
     def test_linear_constraint_construction_sorts_by_volume(self) -> None:
         """Terms are stable-sorted by parameter volume, largest first."""
-        p_small = RangeParameter(np.float64(0.0), np.float64(1.0))
-        p_big = RangeParameter(np.float64(0.0), np.float64(10.0))
-        p_fixed = ValueParameter(np.float64(5.0))
+        p_small = RangeParameter(0.0, 1.0)
+        p_big = RangeParameter(0.0, 10.0)
+        p_fixed = ValueParameter(5.0)
         terms = [
-            LinearConstraintTerm(p_big, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_fixed, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_small, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_big, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_fixed, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_small, 1.0, Transform.IDENTITY),
         ]
 
         linear_constraint = LinearConstraint(terms)
@@ -229,11 +229,11 @@ class TestConstraints(TestCase):
         """
         Verify dependent/independent split with mixed parameter types.
         """
-        p_range = RangeParameter(np.float64(0.0), np.float64(5.0))
-        p_value = ValueParameter(np.float64(3.0))
+        p_range = RangeParameter(0.0, 5.0)
+        p_value = ValueParameter(3.0)
         terms = [
-            LinearConstraintTerm(p_range, np.float64(2.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_value, np.float64(1.0), Transform.LOG10),
+            LinearConstraintTerm(p_range, 2.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_value, 1.0, Transform.LOG10),
         ]
 
         linear_constraint = LinearConstraint(terms)
@@ -247,27 +247,27 @@ class TestConstraints(TestCase):
         """
         When all terms are ValueParameter, dependent_parameters is empty.
         """
-        p1 = ValueParameter(np.float64(1.0))
-        p2 = ValueParameter(np.float64(2.0))
+        p1 = ValueParameter(1.0)
+        p2 = ValueParameter(2.0)
         terms = [
-            LinearConstraintTerm(p1, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p2, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p1, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p2, 1.0, Transform.IDENTITY),
         ]
 
-        linear_constraint = LinearConstraint(terms, constant=ValueParameter(np.float64(3.0)))
+        linear_constraint = LinearConstraint(terms, constant=ValueParameter(3.0))
         self.assertEqual(linear_constraint.dependent_parameters, [])
 
     def test_linear_constraint_apply_solves_for_dependent(self) -> None:
         """
         Verify apply computes the correct dependent value for a simple linear equation.
         """
-        p_dep = RangeParameter(np.float64(0.0), np.float64(10.0))
-        p_ind = ValueParameter(np.float64(3.0))
+        p_dep = RangeParameter(0.0, 10.0)
+        p_ind = ValueParameter(3.0)
         terms = [
-            LinearConstraintTerm(p_dep, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_ind, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_dep, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_ind, 1.0, Transform.IDENTITY),
         ]
-        constant = ValueParameter(np.float64(7.0))
+        constant = ValueParameter(7.0)
         linear_constraint = LinearConstraint(terms, constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p_dep, p_ind, constant])
@@ -284,9 +284,9 @@ class TestConstraints(TestCase):
         """
         Verify apply with log10 transform resolves expected dependent value.
         """
-        p_dep = RangeParameter(np.float64(1.0), np.float64(1000.0))
-        terms = [LinearConstraintTerm(p_dep, np.float64(1.0), Transform.LOG10)]
-        constant = ValueParameter(np.float64(2.0))
+        p_dep = RangeParameter(1.0, 1000.0)
+        terms = [LinearConstraintTerm(p_dep, 1.0, Transform.LOG10)]
+        constant = ValueParameter(2.0)
         linear_constraint = LinearConstraint(terms, constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p_dep, constant])
@@ -302,14 +302,14 @@ class TestConstraints(TestCase):
         """
         When all terms are fixed, apply checks the equation holds within tolerance.
         """
-        p1 = ValueParameter(np.float64(1.0))
-        p2 = ValueParameter(np.float64(2.0))
+        p1 = ValueParameter(1.0)
+        p2 = ValueParameter(2.0)
         terms = [
-            LinearConstraintTerm(p1, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p2, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p1, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p2, 1.0, Transform.IDENTITY),
         ]
 
-        constant = ValueParameter(np.float64(3.0))
+        constant = ValueParameter(3.0)
         linear_constraint = LinearConstraint(terms, constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p1, p2, constant])
@@ -317,7 +317,7 @@ class TestConstraints(TestCase):
         result = linear_constraint.apply(registry, valuation)
         self.assertEqual(result, {})
 
-        constant_bad = ValueParameter(np.float64(10.0))
+        constant_bad = ValueParameter(10.0)
         linear_constraint_bad = LinearConstraint(terms, constant=constant_bad)
         registry_bad = ParameterRegistry()
         registry_bad.add_parameters([p1, p2, constant_bad])
@@ -329,11 +329,11 @@ class TestConstraints(TestCase):
         """
         is_resolvable is true when all independent params are ValueParameter.
         """
-        p_dep = RangeParameter(np.float64(0.0), np.float64(10.0))
-        p_ind = ValueParameter(np.float64(3.0))
+        p_dep = RangeParameter(0.0, 10.0)
+        p_ind = ValueParameter(3.0)
         terms = [
-            LinearConstraintTerm(p_dep, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_ind, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_dep, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_ind, 1.0, Transform.IDENTITY),
         ]
         linear_constraint = LinearConstraint(terms)
         constant = linear_constraint.constant
@@ -342,11 +342,11 @@ class TestConstraints(TestCase):
         valuation = registry.valuation()
         self.assertTrue(linear_constraint.is_resolvable(registry, valuation))
 
-        p_dep2 = RangeParameter(np.float64(0.0), np.float64(5.0))
-        p_ind2 = RangeParameter(np.float64(0.0), np.float64(10.0))
+        p_dep2 = RangeParameter(0.0, 5.0)
+        p_ind2 = RangeParameter(0.0, 10.0)
         terms2 = [
-            LinearConstraintTerm(p_dep2, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_ind2, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_dep2, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_ind2, 1.0, Transform.IDENTITY),
         ]
         linear_constraint2 = LinearConstraint(terms2)
         registry2 = ParameterRegistry()
@@ -358,9 +358,9 @@ class TestConstraints(TestCase):
         """
         Verify resolve_parameter handles plain attributes, dict filters, and list filters.
         """
-        temp = RangeParameter(np.float64(10.0), np.float64(100.0))
-        na = ValueParameter(np.float64(-1.0))
-        amount = RangeParameter(np.float64(0.0), np.float64(5.0))
+        temp = RangeParameter(10.0, 100.0)
+        na = ValueParameter(-1.0)
+        amount = RangeParameter(0.0, 5.0)
 
         @final
         class FakeReactant:
@@ -388,12 +388,12 @@ class TestConstraints(TestCase):
         """
         Round-trip raw constraint dict through from_order into a LinearConstraint.
         """
-        temp = RangeParameter(np.float64(10.0), np.float64(100.0))
-        na = ValueParameter(np.float64(-1.0))
+        temp = RangeParameter(10.0, 100.0)
+        na = ValueParameter(-1.0)
         order = DummyOrder(
             parameters=[temp, na],
             temperature=temp,
-            pressure=ValueParameter(np.float64(1.0)),
+            pressure=ValueParameter(1.0),
             elements={"Na": na},
             species={},
             suppressions=[],
@@ -422,7 +422,7 @@ class TestConstraints(TestCase):
         if isinstance(result, LinearConstraint):
             self.assertEqual(len(result.terms), 2)
             self.assertAlmostEqual(float(result.tolerance), 1e-8)
-            self.assertEqual(result.constant, ValueParameter(np.float64(5.0)))
+            self.assertEqual(result.constant, ValueParameter(5.0))
 
     def test_from_order_missing_terms_raises(self) -> None:
         """
@@ -497,11 +497,11 @@ class TestConstraints(TestCase):
 
     def _make_simple_order(self) -> DummyOrder:
         """Return a minimal DummyOrder with a single resolvable temperature parameter."""
-        temp = RangeParameter(np.float64(10.0), np.float64(100.0))
+        temp = RangeParameter(10.0, 100.0)
         return DummyOrder(
             parameters=[temp],
             temperature=temp,
-            pressure=ValueParameter(np.float64(1.0)),
+            pressure=ValueParameter(1.0),
             elements={},
             species={},
             suppressions=[],
@@ -513,37 +513,55 @@ class TestConstraints(TestCase):
         Verify log10 forward raises EleanorError for zero and negative inputs.
         """
         with self.assertRaises(EleanorError):
-            _ = Transform.LOG10.forward(np.float64(0.0))
+            _ = Transform.LOG10.forward(0.0)
         with self.assertRaises(EleanorError):
-            _ = Transform.LOG10.forward(np.float64(-1.0))
+            _ = Transform.LOG10.forward(-1.0)
 
     def test_transform_inverse_raises_on_non_positive_pow10(self) -> None:
         """
         Verify pow10 inverse (log10) raises EleanorError for zero and negative inputs.
         """
         with self.assertRaises(EleanorError):
-            _ = Transform.POW10.inverse(np.float64(0.0))
+            _ = Transform.POW10.inverse(0.0)
         with self.assertRaises(EleanorError):
-            _ = Transform.POW10.inverse(np.float64(-1.0))
+            _ = Transform.POW10.inverse(-1.0)
 
     def test_transform_forward_raises_on_overflow(self) -> None:
         """
         Verify pow10 forward raises EleanorError on overflow.
         """
-        with self.assertRaises(EleanorError):
-            _ = Transform.POW10.forward(np.float64(1e308))
+        with self.assertRaises(EleanorError) as ctx:
+            _ = Transform.POW10.forward(1e308)
+        self.assertIsInstance(ctx.exception.__cause__, OverflowError)
+
+    def test_transform_inverse_raises_on_overflow(self) -> None:
+        """
+        Verify log10 inverse (pow10) raises EleanorError on overflow.
+        """
+        with self.assertRaises(EleanorError) as ctx:
+            _ = Transform.LOG10.inverse(400.0)
+        self.assertIsInstance(ctx.exception.__cause__, OverflowError)
+
+    def test_transform_domain_errors_chain_the_value_error(self) -> None:
+        """
+        Verify the math domain error is kept as the cause of the EleanorError.
+        """
+        for transform in (Transform.LOG10.forward, Transform.POW10.inverse):
+            with self.assertRaises(EleanorError) as ctx:
+                _ = transform(0.0)
+            self.assertIsInstance(ctx.exception.__cause__, ValueError)
 
     def test_linear_constraint_apply_zero_coefficient_raises(self) -> None:
         """
         Verify apply raises when the dependent term has a zero coefficient.
         """
-        p_dep = RangeParameter(np.float64(0.0), np.float64(10.0))
-        p_ind = ValueParameter(np.float64(3.0))
+        p_dep = RangeParameter(0.0, 10.0)
+        p_ind = ValueParameter(3.0)
         terms = [
-            LinearConstraintTerm(p_dep, np.float64(0.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_ind, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_dep, 0.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_ind, 1.0, Transform.IDENTITY),
         ]
-        constant = ValueParameter(np.float64(7.0))
+        constant = ValueParameter(7.0)
         linear_constraint = LinearConstraint(terms, constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p_dep, p_ind, constant])
@@ -555,14 +573,14 @@ class TestConstraints(TestCase):
         """
         Verify apply raises when the solved value falls outside the dependent parameter's domain.
         """
-        p_dep = RangeParameter(np.float64(0.0), np.float64(5.0))
-        p_ind = ValueParameter(np.float64(1.0))
+        p_dep = RangeParameter(0.0, 5.0)
+        p_ind = ValueParameter(1.0)
         terms = [
-            LinearConstraintTerm(p_dep, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_ind, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_dep, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_ind, 1.0, Transform.IDENTITY),
         ]
         # x + y = 100 => x = 99, which is outside [0, 5]
-        constant = ValueParameter(np.float64(100.0))
+        constant = ValueParameter(100.0)
         linear_constraint = LinearConstraint(terms, constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p_dep, p_ind, constant])
@@ -579,22 +597,22 @@ class TestConstraints(TestCase):
 
     def test_linear_constraint_volume_delegates_to_constant(self) -> None:
         """Volume is the constant's, the terms belonging to the order."""
-        p = ValueParameter(np.float64(1.0))
-        terms = [LinearConstraintTerm(p, np.float64(1.0), Transform.IDENTITY)]
+        p = ValueParameter(1.0)
+        terms = [LinearConstraintTerm(p, 1.0, Transform.IDENTITY)]
 
-        fixed_constant = ValueParameter(np.float64(5.0))
+        fixed_constant = ValueParameter(5.0)
         lc_fixed = LinearConstraint(terms, constant=fixed_constant)
         self.assertEqual(float(lc_fixed.volume()), 0.0)
 
-        range_constant = RangeParameter(np.float64(0.0), np.float64(10.0))
+        range_constant = RangeParameter(0.0, 10.0)
         lc_range = LinearConstraint(terms, constant=range_constant)
         self.assertEqual(float(lc_range.volume()), 10.0)
 
     def test_abstract_constraint_volume_default(self) -> None:
         """A constraint owning no parameters has zero volume."""
-        p_ind = ValueParameter(np.float64(1.0))
-        p_dep = RangeParameter(np.float64(0.0), np.float64(10.0))
-        constraint = EchoConstraint(p_ind, p_dep, np.float64(2.5))
+        p_ind = ValueParameter(1.0)
+        p_dep = RangeParameter(0.0, 10.0)
+        constraint = EchoConstraint(p_ind, p_dep, 2.5)
         self.assertEqual(float(constraint.volume()), 0.0)
 
     def test_linear_constraint_multiple_range_terms(self) -> None:
@@ -602,11 +620,11 @@ class TestConstraints(TestCase):
         When multiple terms are RangeParameters, only the largest-volume one becomes dependent.
         The constraint stays unresolvable until the independent ranges are fixed.
         """
-        p_small = RangeParameter(np.float64(0.0), np.float64(2.0))
-        p_large = RangeParameter(np.float64(0.0), np.float64(100.0))
+        p_small = RangeParameter(0.0, 2.0)
+        p_large = RangeParameter(0.0, 100.0)
         terms = [
-            LinearConstraintTerm(p_small, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_large, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_small, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_large, 1.0, Transform.IDENTITY),
         ]
         lc = LinearConstraint(terms)
         self.assertEqual(lc.dependent_parameters, [p_large])
@@ -621,12 +639,12 @@ class TestConstraints(TestCase):
         """
         End-to-end PointBuilder flow resolves a linear constraint during constrain.
         """
-        p_x = RangeParameter(np.float64(0.0), np.float64(20.0))
-        p_y = ValueParameter(np.float64(3.0))
-        constant = ValueParameter(np.float64(10.0))
+        p_x = RangeParameter(0.0, 20.0)
+        p_y = ValueParameter(3.0)
+        constant = ValueParameter(10.0)
         terms = [
-            LinearConstraintTerm(p_x, np.float64(1.0), Transform.IDENTITY),
-            LinearConstraintTerm(p_y, np.float64(1.0), Transform.IDENTITY),
+            LinearConstraintTerm(p_x, 1.0, Transform.IDENTITY),
+            LinearConstraintTerm(p_y, 1.0, Transform.IDENTITY),
         ]
         linear_constraint = LinearConstraint(terms, constant=constant)
         order = DummyOrder(
@@ -680,12 +698,12 @@ class TestConstraints(TestCase):
         Either way it is constraint-local and has to be registered exactly once, or ``apply``
         cannot look it up.
         """
-        cases: list[tuple[str, object, np.float64 | None]] = [
+        cases: list[tuple[str, object, float | None]] = [
             # A variable constant leaves the constraint unresolvable, so temperature stays free.
             ("a declared range", {"min": 0.0, "max": 4.0}, None),
-            ("a declared value", 10.0, np.float64(7.0)),
+            ("a declared value", 10.0, 7.0),
             # LinearConstraint defaults the constant to 0.0, so T + 3 = 0.
-            ("no constant at all", None, np.float64(-3.0)),
+            ("no constant at all", None, -3.0),
         ]
         for label, constant, expected in cases:
             with self.subTest(constant=label):
@@ -727,8 +745,8 @@ class TestConstraints(TestCase):
         Registering is not sufficient on its own: ids are positional into the registry, so a
         parameter added after ``valuations`` was built needs an entry of its own.
         """
-        p_x = RangeParameter(np.float64(0.0), np.float64(20.0))
-        p_y = ValueParameter(np.float64(3.0))
+        p_x = RangeParameter(0.0, 20.0)
+        p_y = ValueParameter(3.0)
         order = DummyOrder(
             parameters=[p_x, p_y],
             temperature=p_y,
@@ -741,11 +759,11 @@ class TestConstraints(TestCase):
         point_builder = PointBuilder(_as_order(order))
         before = len(point_builder.registry.parameters)
 
-        constant = RangeParameter(np.float64(0.0), np.float64(20.0))
+        constant = RangeParameter(0.0, 20.0)
         constraint = LinearConstraint(
             [
-                LinearConstraintTerm(p_x, np.float64(1.0), Transform.IDENTITY),
-                LinearConstraintTerm(p_y, np.float64(1.0), Transform.IDENTITY),
+                LinearConstraintTerm(p_x, 1.0, Transform.IDENTITY),
+                LinearConstraintTerm(p_y, 1.0, Transform.IDENTITY),
             ],
             constant=constant,
         )
@@ -756,7 +774,7 @@ class TestConstraints(TestCase):
         self.assertEqual(len(point_builder.registry.parameters), before + 1)
         self.assertIs(point_builder[constant], constant)
 
-        point_builder[constant] = constant.fix(np.float64(10.0))
+        point_builder[constant] = constant.fix(10.0)
         _ = point_builder.constrain()
 
         resolved = point_builder[p_x]
@@ -766,8 +784,8 @@ class TestConstraints(TestCase):
 
     def test_point_builder_does_not_duplicate_an_already_registered_local(self) -> None:
         """A constraint borrowing a parameter the order already owns must not re-register it."""
-        p_x = RangeParameter(np.float64(0.0), np.float64(20.0))
-        constant = RangeParameter(np.float64(0.0), np.float64(4.0))
+        p_x = RangeParameter(0.0, 20.0)
+        constant = RangeParameter(0.0, 4.0)
         order = DummyOrder(
             parameters=[p_x, constant],
             temperature=p_x,
@@ -781,7 +799,7 @@ class TestConstraints(TestCase):
         before = len(point_builder.registry.parameters)
 
         point_builder.add_constraint(
-            LinearConstraint([LinearConstraintTerm(p_x, np.float64(1.0), Transform.IDENTITY)], constant=constant)
+            LinearConstraint([LinearConstraintTerm(p_x, 1.0, Transform.IDENTITY)], constant=constant)
         )
 
         self.assertEqual(len(point_builder.registry.parameters), before)
@@ -791,11 +809,11 @@ class TestConstraints(TestCase):
         """
         Ensure PointBuilder item access and refinement checks enforce registry/domain constraints.
         """
-        temp = RangeParameter(np.float64(10.0), np.float64(20.0))
-        pressure = ValueParameter(np.float64(1.0))
+        temp = RangeParameter(10.0, 20.0)
+        pressure = ValueParameter(1.0)
         order = DummyOrder(
             parameters=[temp, pressure],
-            temperature=temp.fix(np.float64(15.0)),
+            temperature=temp.fix(15.0),
             pressure=pressure,
             elements={},
             species={},
@@ -809,7 +827,7 @@ class TestConstraints(TestCase):
         if not isinstance(start, RangeParameter):
             raise AssertionError("expected RangeParameter")
         self.assertEqual(start.min, 10.0)
-        point_builder[temp] = temp.fix(np.float64(12.0))
+        point_builder[temp] = temp.fix(12.0)
         updated = point_builder[temp]
         self.assertIsInstance(updated, ValueParameter)
         if not isinstance(updated, ValueParameter):
@@ -817,24 +835,24 @@ class TestConstraints(TestCase):
         self.assertEqual(updated.value, 12.0)
 
         with self.assertRaises(Exception):
-            point_builder[ValueParameter(np.float64(1.0))] = ValueParameter(np.float64(1.0))
+            point_builder[ValueParameter(1.0)] = ValueParameter(1.0)
 
         with self.assertRaises(Exception):
-            point_builder[temp] = temp.fix(np.float64(50.0))
+            point_builder[temp] = temp.fix(50.0)
 
-        point_builder.hardset(temp, temp.fix(np.float64(11.0)))
+        point_builder.hardset(temp, temp.fix(11.0))
         with self.assertRaises(Exception):
-            point_builder[temp] = temp.fix(np.float64(12.0))
+            point_builder[temp] = temp.fix(12.0)
 
     def test_point_builder_setitem_parameter_id_not_in_valuations(self) -> None:
         """
         Ensure setitem raises when registry returns an unknown parameter id.
         """
-        temp = RangeParameter(np.float64(10.0), np.float64(20.0))
-        pressure = ValueParameter(np.float64(1.0))
+        temp = RangeParameter(10.0, 20.0)
+        pressure = ValueParameter(1.0)
         order = DummyOrder(
             parameters=[temp, pressure],
-            temperature=temp.fix(np.float64(15.0)),
+            temperature=temp.fix(15.0),
             pressure=pressure,
             elements={},
             species={},
@@ -844,15 +862,15 @@ class TestConstraints(TestCase):
         point_builder = PointBuilder(_as_order(order))
         with mock.patch.object(point_builder.registry, "id", return_value=999):
             with self.assertRaises(Exception):
-                point_builder[temp] = temp.fix(np.float64(12.0))
+                point_builder[temp] = temp.fix(12.0)
 
     def test_point_builder_constrain_tracks_fully_and_under_constrained(self) -> None:
         """
         Ensure constrain resolves what it can and returns fully constrained non-value parameters.
         """
-        p_fixed = ValueParameter(np.float64(1.0))
-        p_target = RangeParameter(np.float64(0.0), np.float64(5.0))
-        p_other = RangeParameter(np.float64(10.0), np.float64(20.0))
+        p_fixed = ValueParameter(1.0)
+        p_target = RangeParameter(0.0, 5.0)
+        p_other = RangeParameter(10.0, 20.0)
 
         order = DummyOrder(
             parameters=[p_fixed, p_target, p_other],
@@ -863,8 +881,8 @@ class TestConstraints(TestCase):
             suppressions=[],
             reactants=[],
         )
-        c_resolvable = EchoConstraint(p_fixed, p_target, np.float64(3.0))
-        c_unresolved = EchoConstraint(p_other, p_target, np.float64(2.0))
+        c_resolvable = EchoConstraint(p_fixed, p_target, 3.0)
+        c_unresolved = EchoConstraint(p_other, p_target, 2.0)
 
         point_builder = PointBuilder(_as_order(order), c_resolvable, c_unresolved)
         fully = point_builder.constrain()
@@ -883,10 +901,10 @@ class TestConstraints(TestCase):
         """
         Ensure parameters constrained by unresolved constraints are tracked as under-constrained.
         """
-        p_fixed = ValueParameter(np.float64(1.0))
-        p_independent = RangeParameter(np.float64(0.0), np.float64(5.0))
-        p_dependent = RangeParameter(np.float64(10.0), np.float64(20.0))
-        unresolved = EchoConstraint(p_independent, p_dependent, np.float64(15.0))
+        p_fixed = ValueParameter(1.0)
+        p_independent = RangeParameter(0.0, 5.0)
+        p_dependent = RangeParameter(10.0, 20.0)
+        unresolved = EchoConstraint(p_independent, p_dependent, 15.0)
 
         order = DummyOrder(
             parameters=[p_fixed, p_independent, p_dependent],
@@ -907,70 +925,70 @@ class TestConstraints(TestCase):
         """
         Ensure generate_vs materializes a variable-space Point for each supported reactant mapping branch.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
-        na = ValueParameter(-np.float64(1.0))
-        cl = ValueParameter(-np.float64(1.0))
-        species = ValueParameter(np.float64(0.5))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
+        na = ValueParameter(-1.0)
+        cl = ValueParameter(-1.0)
+        species = ValueParameter(0.5)
 
         mineral = MineralReactant(
             name="calcite",
-            amount=ValueParameter(-np.float64(3.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-3.0),
+            titration_rate=ValueParameter(1.0),
         )
         aqueous = AqueousReactant(
             name="na_cl",
-            amount=ValueParameter(-np.float64(2.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-2.0),
+            titration_rate=ValueParameter(1.0),
         )
         gas = GasReactant(
             name="co2(g)",
-            amount=ValueParameter(-np.float64(4.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-4.0),
+            titration_rate=ValueParameter(1.0),
         )
         element = ElementReactant(
             name="Na",
-            amount=ValueParameter(-np.float64(6.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-6.0),
+            titration_rate=ValueParameter(1.0),
         )
         special = SpecialReactant(
             name="seawater",
-            amount=ValueParameter(-np.float64(5.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-5.0),
+            titration_rate=ValueParameter(1.0),
             composition={"Na": 1, "Cl": 1},
         )
         fixed_gas = FixedGasReactant(
             name="co2",
-            amount=ValueParameter(-np.float64(1.0)),
-            fugacity=ValueParameter(-np.float64(2.0)),
+            amount=ValueParameter(-1.0),
+            fugacity=ValueParameter(-2.0),
         )
         solid = SolidSolutionReactant(
             name="solidmix",
-            amount=ValueParameter(-np.float64(2.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-2.0),
+            titration_rate=ValueParameter(1.0),
             end_members={
-                "em1": ValueParameter(np.float64(0.25)),
-                "em2": ValueParameter(np.float64(0.75)),
+                "em1": ValueParameter(0.25),
+                "em2": ValueParameter(0.75),
             },
         )
         combined = CombinedReactant(
             name="combinedmix",
-            amount=ValueParameter(-np.float64(1.0)),
-            titration_rate=ValueParameter(np.float64(1.0)),
+            amount=ValueParameter(-1.0),
+            titration_rate=ValueParameter(1.0),
             components={
                 "SiO2": CombinedReactantComponent(
                     name="SiO2",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(1.0)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(1.0),
                     composition={"Si": 1, "O": 2},
                 ),
                 "Na2O": CombinedReactantComponent(
                     name="Na2O",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(1.0)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(1.0),
                     composition={"Na": 2, "O": 1},
                 ),
             },
@@ -1019,9 +1037,9 @@ class TestConstraints(TestCase):
         """
         Ensure generate_vs passes a non-default water_mass value through to the resulting Point.
         """
-        water_mass = ValueParameter(np.float64(0.5))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
+        water_mass = ValueParameter(0.5)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
 
         order = DummyOrder(
             parameters=[water_mass, temperature, pressure],
@@ -1042,26 +1060,26 @@ class TestConstraints(TestCase):
         """
         Ensure generate_vs computes per-component absolute titration rates as base_rate * relative_rate.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
         combined = CombinedReactant(
             name="combinedmix",
-            amount=ValueParameter(-np.float64(1.0)),
-            titration_rate=ValueParameter(np.float64(3.0)),
+            amount=ValueParameter(-1.0),
+            titration_rate=ValueParameter(3.0),
             components={
                 "SiO2": CombinedReactantComponent(
                     name="SiO2",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(2.0)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(2.0),
                     composition={"Si": 1, "O": 2},
                 ),
                 "Na2O": CombinedReactantComponent(
                     name="Na2O",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(0.5)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(0.5),
                     composition={"Na": 2, "O": 1},
                 ),
             },
@@ -1086,7 +1104,7 @@ class TestConstraints(TestCase):
         by_name = {r.name: r for r in point.special_reactants}
         self.assertAlmostEqual(by_name["SiO2"].titration_rate, 6.0)
         self.assertAlmostEqual(by_name["Na2O"].titration_rate, 1.5)
-        expected_log_moles = cast(np.float64, np.log10(np.float64(0.5))) + (-np.float64(1.0))
+        expected_log_moles = math.log10(0.5) - 1.0
         self.assertAlmostEqual(by_name["SiO2"].log_moles, expected_log_moles)
         self.assertAlmostEqual(by_name["Na2O"].log_moles, expected_log_moles)
 
@@ -1094,32 +1112,32 @@ class TestConstraints(TestCase):
         """
         Ensure generate_vs falls back to fraction-proportional rates when component relative_rate is omitted.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
         combined = CombinedReactant(
             name="combinedmix",
-            amount=ValueParameter(-np.float64(1.0)),
-            titration_rate=ValueParameter(np.float64(3.0)),
+            amount=ValueParameter(-1.0),
+            titration_rate=ValueParameter(3.0),
             components={
                 "SiO2": CombinedReactantComponent(
                     name="SiO2",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
+                    fraction=0.5,
                     relative_rate=None,
                     composition={"Si": 1, "O": 2},
                 ),
                 "Na2O": CombinedReactantComponent(
                     name="Na2O",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.25),
+                    fraction=0.25,
                     relative_rate=None,
                     composition={"Na": 2, "O": 1},
                 ),
                 "FeO": CombinedReactantComponent(
                     name="FeO",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.25),
+                    fraction=0.25,
                     relative_rate=None,
                     composition={"Fe": 1, "O": 1},
                 ),
@@ -1147,30 +1165,79 @@ class TestConstraints(TestCase):
         self.assertAlmostEqual(by_name["Na2O"].titration_rate, 0.75)
         self.assertAlmostEqual(by_name["FeO"].titration_rate, 0.75)
 
+    def test_generate_vs_combined_zero_fraction_component_has_no_moles(self) -> None:
+        """
+        Ensure a component with a zero fraction gets log moles of -inf rather than failing.
+        """
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
+        with self.assertWarns(EleanorWarning):
+            combined = CombinedReactant(
+                name="combinedmix",
+                amount=ValueParameter(-1.0),
+                titration_rate=ValueParameter(3.0),
+                components={
+                    "SiO2": CombinedReactantComponent(
+                        name="SiO2",
+                        type=ReactantType.SPECIAL,
+                        fraction=1.0,
+                        relative_rate=None,
+                        composition={"Si": 1, "O": 2},
+                    ),
+                    "Na2O": CombinedReactantComponent(
+                        name="Na2O",
+                        type=ReactantType.SPECIAL,
+                        fraction=0.0,
+                        relative_rate=None,
+                        composition={"Na": 2, "O": 1},
+                    ),
+                },
+            )
+
+        params: list[Parameter] = [water_mass, temperature, pressure]
+        params.extend(combined.parameters())
+
+        order = DummyOrder(
+            parameters=params,
+            water_mass=water_mass,
+            temperature=temperature,
+            pressure=pressure,
+            elements={},
+            species={},
+            suppressions=[],
+            reactants=[combined],
+        )
+        point = PointBuilder(_as_order(order)).generate_vs()
+        by_name = {r.name: r for r in point.special_reactants}
+        self.assertEqual(by_name["SiO2"].log_moles, -1.0)
+        self.assertEqual(by_name["Na2O"].log_moles, -math.inf)
+        self.assertEqual(by_name["Na2O"].titration_rate, 0.0)
+
     def test_generate_vs_combined_special_parity_with_old_glass(self) -> None:
         """
         Ensure combined special-component expansion preserves the old glass decomposition math.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
         combined = CombinedReactant(
             name="parity",
-            amount=ValueParameter(-np.float64(1.0)),
-            titration_rate=ValueParameter(np.float64(3.0)),
+            amount=ValueParameter(-1.0),
+            titration_rate=ValueParameter(3.0),
             components={
                 "SiO2": CombinedReactantComponent(
                     name="SiO2",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(2.0)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(2.0),
                     composition={"Si": 1, "O": 2},
                 ),
                 "Na2O": CombinedReactantComponent(
                     name="Na2O",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.5),
-                    relative_rate=ValueParameter(np.float64(0.5)),
+                    fraction=0.5,
+                    relative_rate=ValueParameter(0.5),
                     composition={"Na": 2, "O": 1},
                 ),
             },
@@ -1187,7 +1254,7 @@ class TestConstraints(TestCase):
         )
         point = PointBuilder(_as_order(order)).generate_vs()
         by_name = {r.name: r for r in point.special_reactants}
-        expected_log_moles = cast(np.float64, np.log10(np.float64(0.5))) + (-np.float64(1.0))
+        expected_log_moles = math.log10(0.5) - 1.0
         self.assertAlmostEqual(by_name["SiO2"].log_moles, expected_log_moles)
         self.assertAlmostEqual(by_name["Na2O"].log_moles, expected_log_moles)
         self.assertAlmostEqual(by_name["SiO2"].titration_rate, 6.0)
@@ -1197,35 +1264,35 @@ class TestConstraints(TestCase):
         """
         Ensure combined components fan out into the correct concrete VS reactant lists.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
         combined = CombinedReactant(
             name="mixed",
-            amount=ValueParameter(-np.float64(2.0)),
-            titration_rate=ValueParameter(np.float64(4.0)),
+            amount=ValueParameter(-2.0),
+            titration_rate=ValueParameter(4.0),
             components={
                 "forsterite": CombinedReactantComponent(
                     name="forsterite",
                     type=ReactantType.MINERAL,
-                    fraction=np.float64(0.4),
-                    relative_rate=ValueParameter(np.float64(2.0)),
+                    fraction=0.4,
+                    relative_rate=ValueParameter(2.0),
                 ),
                 "SiO2": CombinedReactantComponent(
                     name="SiO2",
                     type=ReactantType.SPECIAL,
-                    fraction=np.float64(0.3),
-                    relative_rate=ValueParameter(np.float64(1.0)),
+                    fraction=0.3,
+                    relative_rate=ValueParameter(1.0),
                     composition={"Si": 1, "O": 2},
                 ),
                 "olivine-ss": CombinedReactantComponent(
                     name="olivine-ss",
                     type=ReactantType.SOLID_SOLUTION,
-                    fraction=np.float64(0.3),
-                    relative_rate=ValueParameter(np.float64(0.5)),
+                    fraction=0.3,
+                    relative_rate=ValueParameter(0.5),
                     end_members={
-                        "fayalite": ValueParameter(np.float64(0.7)),
-                        "forsterite": ValueParameter(np.float64(0.3)),
+                        "fayalite": ValueParameter(0.7),
+                        "forsterite": ValueParameter(0.3),
                     },
                 ),
             },
@@ -1253,10 +1320,10 @@ class TestConstraints(TestCase):
         """
         Ensure generate_vs wraps internal errors for unknown reactants and unrefined parameters.
         """
-        water_mass = ValueParameter(np.float64(1.0))
-        temperature = ValueParameter(np.float64(25.0))
-        pressure = ValueParameter(np.float64(1.0))
-        na = ValueParameter(-np.float64(1.0))
+        water_mass = ValueParameter(1.0)
+        temperature = ValueParameter(25.0)
+        pressure = ValueParameter(1.0)
+        na = ValueParameter(-1.0)
 
         order_bad_reactant = DummyOrder(
             parameters=[water_mass, temperature, pressure, na],
@@ -1272,7 +1339,7 @@ class TestConstraints(TestCase):
         with self.assertRaises(Exception):
             _ = point_builder_bad_reactant.generate_vs()
 
-        p_unrefined = RangeParameter(np.float64(0.0), np.float64(1.0))
+        p_unrefined = RangeParameter(0.0, 1.0)
         order_unrefined = DummyOrder(
             parameters=[water_mass, temperature, pressure, p_unrefined],
             water_mass=water_mass,
@@ -1292,11 +1359,11 @@ class TestConstraints(TestCase):
         Verify :meth:`LinearConstraintTerm.label` returns the stored name when set
         and falls back to the hex-id sentinel when the name is empty.
         """
-        p = ValueParameter(np.float64(1.0))
-        named_term = LinearConstraintTerm(p, np.float64(1.0), Transform.IDENTITY, name="elements[key=Na]")
+        p = ValueParameter(1.0)
+        named_term = LinearConstraintTerm(p, 1.0, Transform.IDENTITY, name="elements[key=Na]")
         self.assertEqual(named_term.label(), "elements[key=Na]")
 
-        unnamed_term = LinearConstraintTerm(p, np.float64(1.0), Transform.IDENTITY)
+        unnamed_term = LinearConstraintTerm(p, 1.0, Transform.IDENTITY)
         fallback = unnamed_term.label()
         self.assertRegex(fallback, r"^<unnamed term @[0-9a-f]+>$")
 
@@ -1304,10 +1371,10 @@ class TestConstraints(TestCase):
         """
         Verify apply raises when the constant parameter is not yet a ValueParameter.
         """
-        p = ValueParameter(np.float64(5.0))
-        range_constant = RangeParameter(np.float64(0.0), np.float64(10.0))
+        p = ValueParameter(5.0)
+        range_constant = RangeParameter(0.0, 10.0)
         lc = LinearConstraint(
-            [LinearConstraintTerm(p, np.float64(1.0), Transform.IDENTITY)],
+            [LinearConstraintTerm(p, 1.0, Transform.IDENTITY)],
             constant=range_constant,
         )
         registry = ParameterRegistry()
@@ -1321,14 +1388,14 @@ class TestConstraints(TestCase):
         Verify apply raises with the correct label when all terms are fixed (no dependent)
         but the valuation contains an unresolved entry for one of the independent terms.
         """
-        p = ValueParameter(np.float64(1.0))
-        constant = ValueParameter(np.float64(1.0))
-        term = LinearConstraintTerm(p, np.float64(1.0), Transform.IDENTITY, name="pressure")
+        p = ValueParameter(1.0)
+        constant = ValueParameter(1.0)
+        term = LinearConstraintTerm(p, 1.0, Transform.IDENTITY, name="pressure")
         lc = LinearConstraint([term], constant=constant)
         registry = ParameterRegistry()
         registry.add_parameters([p, constant])
         valuation = registry.valuation()
-        valuation[registry.id(p)] = RangeParameter(np.float64(0.0), np.float64(2.0))
+        valuation[registry.id(p)] = RangeParameter(0.0, 2.0)
         with self.assertRaisesRegex(EleanorError, "parameter 'pressure' is not resolved"):
             _ = lc.apply(registry, valuation)
 
@@ -1337,13 +1404,13 @@ class TestConstraints(TestCase):
         Verify apply raises with the unnamed-term fallback label when an independent
         RangeParameter is not yet resolved and no name was supplied to the term.
         """
-        p_dep = RangeParameter(np.float64(0.0), np.float64(100.0))
-        p_ind = RangeParameter(np.float64(0.0), np.float64(1.0))
-        constant = ValueParameter(np.float64(0.0))
+        p_dep = RangeParameter(0.0, 100.0)
+        p_ind = RangeParameter(0.0, 1.0)
+        constant = ValueParameter(0.0)
         lc = LinearConstraint(
             [
-                LinearConstraintTerm(p_dep, np.float64(1.0), Transform.IDENTITY),
-                LinearConstraintTerm(p_ind, np.float64(1.0), Transform.IDENTITY),
+                LinearConstraintTerm(p_dep, 1.0, Transform.IDENTITY),
+                LinearConstraintTerm(p_ind, 1.0, Transform.IDENTITY),
             ],
             constant=constant,
         )
@@ -1362,12 +1429,12 @@ class TestConstraints(TestCase):
         path (e.g. 'elements[key=Na]') in the diagnostic message when the independent
         term is not yet resolved, not merely the leaf name.
         """
-        temp = RangeParameter(np.float64(10.0), np.float64(100.0))
-        na = RangeParameter(np.float64(-2.0), np.float64(0.0))
+        temp = RangeParameter(10.0, 100.0)
+        na = RangeParameter(-2.0, 0.0)
         order = DummyOrder(
             parameters=[temp, na],
             temperature=temp,
-            pressure=ValueParameter(np.float64(1.0)),
+            pressure=ValueParameter(1.0),
             elements={"Na": na},
             species={},
             suppressions=[],

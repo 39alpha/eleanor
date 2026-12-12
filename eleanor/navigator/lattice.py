@@ -1,9 +1,8 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Iterator
 from itertools import batched
 from typing import TYPE_CHECKING, cast, override
-
-import numpy as np
 
 import eleanor.variable_space as vs
 from eleanor.constraints.point_builder import PointBuilder
@@ -12,6 +11,8 @@ from eleanor.navigator.interface import AbstractNavigator, SimulationSize
 from eleanor.parameters import Parameter, ValueParameter
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from eleanor.kernel import AbstractKernel
     from eleanor.order import Order
 
@@ -77,7 +78,7 @@ class AbstractLatticeNavigator(AbstractNavigator, ABC):
             return 1
 
         count = simulation_size.num_systems(order)
-        return max(1, int(np.round(np.exp(cast(np.float64, np.log(count) / num_dimensions)))))
+        return max(1, round(math.exp(math.log(count) / num_dimensions)))
 
 
 class RandomLatticeNavigator(AbstractLatticeNavigator):

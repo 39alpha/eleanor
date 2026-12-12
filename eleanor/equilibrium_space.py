@@ -2,113 +2,111 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import final
 
-import numpy as np
-
 
 @final
 @dataclass
 class Element:
     name: str
-    log_molality: np.float64
-    mass_fraction: np.float64
+    log_molality: float
+    mass_fraction: float
 
 
 @final
 @dataclass
 class AqueousSpecies:
     name: str
-    log_molality: np.float64
-    log_activity: np.float64
-    log_gamma: np.float64
+    log_molality: float
+    log_activity: float
+    log_gamma: float
 
 
 @final
 @dataclass
 class PureSolid:
     name: str
-    log_qk: np.float64
-    affinity: np.float64
-    log_moles: np.float64 | None = None
-    log_mass: np.float64 | None = None
-    log_volume: np.float64 | None = None
+    log_qk: float
+    affinity: float
+    log_moles: float | None = None
+    log_mass: float | None = None
+    log_volume: float | None = None
 
 
 @final
 @dataclass
 class EndMember:
     name: str
-    log_qk: np.float64
-    affinity: np.float64
-    log_moles: np.float64 | None = None
-    log_mass: np.float64 | None = None
-    log_volume: np.float64 | None = None
+    log_qk: float
+    affinity: float
+    log_moles: float | None = None
+    log_mass: float | None = None
+    log_volume: float | None = None
 
 
 @final
 @dataclass
 class SolidSolution:
     name: str
-    log_qk: np.float64
-    affinity: np.float64
+    log_qk: float
+    affinity: float
     end_members: list[EndMember]
-    log_moles: np.float64 | None = None
-    log_mass: np.float64 | None = None
-    log_volume: np.float64 | None = None
+    log_moles: float | None = None
+    log_mass: float | None = None
+    log_volume: float | None = None
 
 
 @final
 @dataclass
 class Gas:
     name: str
-    log_fugacity: np.float64
+    log_fugacity: float
 
 
 @final
 @dataclass
 class Reactant:
     name: str
-    affinity: np.float64
-    relative_rate: np.float64
-    log_moles_reacted: np.float64
-    log_moles_remaining: np.float64
-    log_mass_reacted: np.float64
-    log_mass_remaining: np.float64
+    affinity: float
+    relative_rate: float
+    log_moles_reacted: float
+    log_moles_remaining: float
+    log_mass_reacted: float
+    log_mass_remaining: float
 
 
 @final
 @dataclass
 class RedoxReaction:
     couple: str
-    eh: np.float64
-    pe: np.float64
-    log_fo2: np.float64
-    ah: np.float64
+    eh: float
+    pe: float
+    log_fo2: float
+    ah: float
 
 
 @final
 @dataclass(kw_only=True)
 class Point:
     stage: str
-    temperature: np.float64
-    pressure: np.float64
-    ph: np.float64
-    log_fo2: np.float64
-    eh: np.float64
-    log_activity_water: np.float64
-    log_ionic_strength: np.float64
-    solute_mass: np.float64
-    solvent_mass: np.float64
-    solution_mass: np.float64
-    tds: np.float64
+    temperature: float
+    pressure: float
+    ph: float
+    log_fo2: float
+    eh: float
+    log_activity_water: float
+    log_ionic_strength: float
+    solute_mass: float
+    solvent_mass: float
+    solution_mass: float
+    tds: float
     elements: list[Element]
     aqueous_species: list[AqueousSpecies]
     pure_solids: list[PureSolid]
     solid_solutions: list[SolidSolution]
     gases: list[Gas]
     redox_reactions: list[RedoxReaction]
-    log_xi: np.float64 | None = None
-    reactant_mass_reacted: np.float64 | None = None
-    reactant_mass_remaining: np.float64 | None = None
+    log_xi: float | None = None
+    reactant_mass_reacted: float | None = None
+    reactant_mass_remaining: float | None = None
     reactants: list[Reactant] = field(default_factory=list)
     start_date: datetime | None = None
     complete_date: datetime | None = None

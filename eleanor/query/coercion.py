@@ -2,8 +2,6 @@ import enum
 from collections.abc import Callable
 from typing import Literal, cast
 
-import numpy as np
-
 from eleanor.query.errors import InvalidFilterValueError, ParseError
 
 type MissingPolicy = Literal["blank", "null", "error"]
@@ -46,8 +44,7 @@ def _coerce_enum(enum_target: type[enum.Enum], raw: str) -> enum.Enum:
 _COERCERS: dict[type[object], Callable[[str], object]] = {
     str: lambda r: r,
     int: lambda r: int(r, base=10),
-    float: np.float64,
-    np.float64: np.float64,
+    float: float,
     bool: _coerce_bool,
 }
 

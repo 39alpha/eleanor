@@ -5,7 +5,6 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import cast
 
-import numpy as np
 from psycopg.types.json import Jsonb
 
 import eleanor.equilibrium_space as core_es
@@ -14,14 +13,15 @@ import eleanor.variable_space as core_vs
 from eleanor.config.kernel import KernelConfig
 from eleanor.exceptions import EleanorError
 from eleanor.output import ErrorInfo
+from eleanor.util import NEG_INF
 
 
 def _primary_key() -> uuid.UUID:
     return uuid.uuid7()
 
 
-def _or_neg_inf(value: np.float64 | None) -> np.float64:
-    """Return ``value`` or ``-np.inf`` when ``value`` is ``None``.
+def _or_neg_inf(value: float | None) -> float:
+    """Return ``value`` or ``float("-inf")`` when ``value`` is ``None``.
 
     Used by the saturation-state ES tables (``equilibrium_pure_solids``,
     ``equilibrium_solid_solutions``, ``equilibrium_end_members``). Their
@@ -30,11 +30,13 @@ def _or_neg_inf(value: np.float64 | None) -> np.float64:
     key explicitly, so the column default never fires; we materialise
     ``-Infinity`` here.
     """
-    return value if value is not None else np.float64(-np.inf)
+    return value if value is not None else NEG_INF
 
 
 def _coerce_property_types(value: object) -> object:
     "Recursively coerce numpy scalars, ndarrays, enums and tuples to JSON-native equivalents."
+    import numpy as np
+
     result: object = value
     if isinstance(value, (np.floating, np.integer)):
         result = value.item()
@@ -208,8 +210,8 @@ def suppression_exception_to_row(
 
 def _reactant_row(
     name: str,
-    log_moles: np.float64,
-    titration_rate: np.float64,
+    log_moles: float,
+    titration_rate: float,
     variable_space_id: uuid.UUID,
     with_id: bool = False,
 ) -> dict[str, object]:

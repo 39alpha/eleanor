@@ -2,8 +2,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import final
 
-import numpy as np
-
 import eleanor.equilibrium_space as es
 from eleanor.config.kernel import KernelConfig
 
@@ -26,32 +24,32 @@ class Suppression:
 @dataclass
 class MineralReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
 
 
 @final
 @dataclass
 class AqueousReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
 
 
 @final
 @dataclass
 class GasReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
 
 
 @final
 @dataclass
 class ElementReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
 
 
 @final
@@ -65,8 +63,8 @@ class SpecialReactantComposition:
 @dataclass
 class SpecialReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
     composition: list[SpecialReactantComposition]
 
 
@@ -74,23 +72,23 @@ class SpecialReactant:
 @dataclass
 class FixedGasReactant:
     name: str
-    log_moles: np.float64
-    log_fugacity: np.float64
+    log_moles: float
+    log_fugacity: float
 
 
 @final
 @dataclass
 class SolidSolutionReactantEndMembers:
     name: str
-    fraction: np.float64
+    fraction: float
 
 
 @final
 @dataclass
 class SolidSolutionReactant:
     name: str
-    log_moles: np.float64
-    titration_rate: np.float64
+    log_moles: float
+    titration_rate: float
     end_members: list[SolidSolutionReactantEndMembers]
 
 
@@ -98,14 +96,14 @@ class SolidSolutionReactant:
 @dataclass
 class Element:
     name: str
-    log_molality: np.float64
+    log_molality: float
 
 
 @final
 @dataclass
 class Species:
     name: str
-    value: np.float64
+    value: float
 
 
 @final
@@ -118,9 +116,9 @@ class Scratch:
 @dataclass
 class Point:
     kernel: KernelConfig
-    water_mass: np.float64
-    temperature: np.float64
-    pressure: np.float64
+    water_mass: float
+    temperature: float
+    pressure: float
     elements: list[Element]
     species: list[Species]
     suppressions: list[Suppression]

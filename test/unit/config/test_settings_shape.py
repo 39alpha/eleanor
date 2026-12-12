@@ -8,7 +8,6 @@ the two must be rejected.
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
 import pytest
 from eleanor.config.constraint import ConstraintConfig
 from eleanor.config.executor import ExecutorConfig
@@ -131,9 +130,9 @@ _TERMS: list[object] = [{"variable": "temperature", "coefficient": 1.0}]
 @pytest.mark.parametrize(
     ("constant", "expected"),
     [
-        ({"min": 0.0, "max": 4.0}, RangeParameter(np.float64(0.0), np.float64(4.0))),
-        (5.0, ValueParameter(np.float64(5.0))),
-        ([1.0, 2.0], ListParameter([np.float64(1.0), np.float64(2.0)])),
+        ({"min": 0.0, "max": 4.0}, RangeParameter(0.0, 4.0)),
+        (5.0, ValueParameter(5.0)),
+        ([1.0, 2.0], ListParameter([1.0, 2.0])),
     ],
 )
 def test_a_linear_constraint_parses_its_constant(constant: object, expected: Parameter) -> None:
@@ -149,7 +148,7 @@ def test_a_linear_constraint_parses_its_constant_in_the_nested_form() -> None:
         {"kind": "linear", "args": {"terms": _TERMS, "constant": {"min": 0.0, "max": 4.0}}}
     )
 
-    assert config.parameters() == [RangeParameter(np.float64(0.0), np.float64(4.0))]
+    assert config.parameters() == [RangeParameter(0.0, 4.0)]
 
 
 def test_constraint_terms_are_not_local_parameters() -> None:

@@ -2,7 +2,6 @@ from dataclasses import asdict
 from typing import cast
 from unittest import TestCase, mock
 
-import numpy as np
 from eleanor.exceptions import EleanorError, EleanorWarning
 from eleanor.parameters import ValueParameter
 from eleanor.reactants import (
@@ -154,7 +153,7 @@ class TestReactants(TestCase):
                 "titration_rate": [1.0, 2.0, 3.0],
             }
         )
-        self.assertEqual(reactant.volume(), np.float64(6.0))
+        self.assertEqual(reactant.volume(), 6.0)
 
     def test_fixed_gas_from_dict_and_volume(self) -> None:
         """A fully fixed fixed-gas reactant has zero volume."""
@@ -170,7 +169,7 @@ class TestReactants(TestCase):
         reactant = FixedGasReactant.from_dict(
             {"name": "co2", "type": "fixed gas", "amount": 1.0, "fugacity": {"min": 0.0, "max": 0.5}}
         )
-        self.assertEqual(reactant.volume(), np.float64(0.5))
+        self.assertEqual(reactant.volume(), 0.5)
 
     def test_fixed_gas_from_dict_rejects_wrong_type(self) -> None:
         """
@@ -204,7 +203,7 @@ class TestReactants(TestCase):
                 "end_members": {"em1": 0.25, "em2": 0.75},
             }
         )
-        self.assertEqual(reactant.volume(), np.float64(4.0))
+        self.assertEqual(reactant.volume(), 4.0)
 
     def test_solid_solution_rejects_non_value_parameter(self) -> None:
         """
@@ -372,7 +371,7 @@ class TestReactants(TestCase):
         Ensure CombinedReactantComponent.__init__ validates fraction without going through from_dict.
         """
         component = CombinedReactantComponent(name="x", type=ReactantType.MINERAL, fraction=0.5, relative_rate=None)
-        self.assertEqual(component.fraction, ValueParameter(np.float64(0.5)))
+        self.assertEqual(component.fraction, ValueParameter(0.5))
 
         with self.assertRaisesRegex(EleanorError, "between 0 and 1 inclusive"):
             _ = CombinedReactantComponent(name="x", type=ReactantType.MINERAL, fraction=-1.0, relative_rate=None)
@@ -644,7 +643,7 @@ class TestReactants(TestCase):
                 },
             }
         )
-        expected = np.float64((-1.0 - (-3.0)) * (2.0 - 0.5) * (10.0 - 0.1) * (5.0 - 0.5))
+        expected = (-1.0 - (-3.0)) * (2.0 - 0.5) * (10.0 - 0.1) * (5.0 - 0.5)
         self.assertEqual(reactant.volume(), expected)
 
     def test_combined_reactant_volume_includes_solid_solution_components(self) -> None:
@@ -671,4 +670,4 @@ class TestReactants(TestCase):
         )
         # amount and the default titration_rate are fixed, as are the end members, so only the two
         # relative rates contribute: [0, 4] and [0, 2].
-        self.assertEqual(reactant.volume(), np.float64(4.0 * 2.0))
+        self.assertEqual(reactant.volume(), 4.0 * 2.0)

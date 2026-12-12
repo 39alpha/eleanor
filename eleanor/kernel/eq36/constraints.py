@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from typing import override
 
-import numpy as np
 from eq36.polynomials import PiecewisePolynomial
 
 from eleanor.constraints.interface import AbstractConstraint
@@ -15,13 +14,14 @@ from eleanor.parameters import (
     Valuation,
     ValueParameter,
 )
+from eleanor.util import NEG_INF, POS_INF
 
 
 @dataclass
 class TemperatureRangeConstraint(AbstractConstraint):
     temperature: Parameter
-    min_temp: np.float64
-    max_temp: np.float64
+    min_temp: float
+    max_temp: float
 
     def __init__(self, temperature: Parameter, curves: list[PiecewisePolynomial]) -> None:
         self.temperature = temperature
@@ -30,13 +30,13 @@ class TemperatureRangeConstraint(AbstractConstraint):
             msg = "at least one data1 file must be provided"
             raise EleanorError(msg)
 
-        self.min_temp = np.float64(np.inf)
-        self.max_temp = np.float64(-np.inf)
+        self.min_temp = POS_INF
+        self.max_temp = NEG_INF
 
         for curve in curves:
             min_temp, max_temp = curve.domain
-            self.min_temp = min(np.float64(min_temp), self.min_temp)
-            self.max_temp = max(np.float64(max_temp), self.max_temp)
+            self.min_temp = min(min_temp, self.min_temp)
+            self.max_temp = max(max_temp, self.max_temp)
 
     @property
     @override
@@ -119,7 +119,7 @@ class TPCurveConstraint(AbstractConstraint):
         temp = input.value
 
         try:
-            values: list[np.float64] = []
+            values: list[float] = []
             for curve in self.curves:
                 if curve.in_domain(temp):
                     press = curve(temp)

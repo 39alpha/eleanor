@@ -1,9 +1,8 @@
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from typing import cast, override
-
-import numpy as np
 
 from eleanor.config.constraint import ConstraintConfig
 from eleanor.exceptions import EleanorError
@@ -65,7 +64,7 @@ class AbstractConstraint(ABC):
     def parameters(self) -> list[Parameter]:
         return []
 
-    def volume(self) -> np.float64:
+    def volume(self) -> float:
         return parameter_space_volume(self.parameters())
 
 
@@ -131,45 +130,43 @@ class Transform(Enum):
     LOG10 = "log10"
     POW10 = "pow10"
 
-    def forward(self, x: np.float64) -> np.float64:
-        with np.errstate(divide="raise", invalid="raise", over="raise"):
-            try:
-                match self:
-                    case Transform.IDENTITY:
-                        return x
-                    case Transform.LOG10:
-                        return cast(np.float64, np.log10(x))
-                    case Transform.POW10:
-                        return cast(np.float64, np.float_power(10.0, x))
-                    case _:
-                        msg = f"unhandled transform: {self}"
-                        raise AssertionError(msg)
-            except FloatingPointError as exc:
-                msg = f"{self.value} transform forward failed for input {x}"
-                raise EleanorError(msg) from exc
+    def forward(self, x: float) -> float:
+        try:
+            match self:
+                case Transform.IDENTITY:
+                    return x
+                case Transform.LOG10:
+                    return math.log10(x)
+                case Transform.POW10:
+                    return math.pow(10.0, x)
+                case _:
+                    msg = f"unhandled transform: {self}"
+                    raise AssertionError(msg)
+        except (ValueError, OverflowError) as exc:
+            msg = f"{self.value} transform forward failed for input {x}"
+            raise EleanorError(msg) from exc
 
-    def inverse(self, y: np.float64) -> np.float64:
-        with np.errstate(divide="raise", invalid="raise", over="raise"):
-            try:
-                match self:
-                    case Transform.IDENTITY:
-                        return y
-                    case Transform.LOG10:
-                        return cast(np.float64, np.float_power(10.0, y))
-                    case Transform.POW10:
-                        return cast(np.float64, np.log10(y))
-                    case _:
-                        msg = f"unhandled transform: {self}"
-                        raise AssertionError(msg)
-            except FloatingPointError as exc:
-                msg = f"{self.value} transform inverse failed for input {y}"
-                raise EleanorError(msg) from exc
+    def inverse(self, y: float) -> float:
+        try:
+            match self:
+                case Transform.IDENTITY:
+                    return y
+                case Transform.LOG10:
+                    return math.pow(10.0, y)
+                case Transform.POW10:
+                    return math.log10(y)
+                case _:
+                    msg = f"unhandled transform: {self}"
+                    raise AssertionError(msg)
+        except (ValueError, OverflowError) as exc:
+            msg = f"{self.value} transform inverse failed for input {y}"
+            raise EleanorError(msg) from exc
 
 
 @dataclass
 class LinearConstraintTerm:
     parameter: Parameter
-    coefficient: np.float64
+    coefficient: float
     transform: Transform
     name: str = ""
 
@@ -180,7 +177,7 @@ class LinearConstraintTerm:
 class LinearConstraint(AbstractConstraint):
     terms: list[LinearConstraintTerm]
     constant: Parameter
-    tolerance: np.float64
+    tolerance: float
     _dependent_term: LinearConstraintTerm | None
     _independent_terms: list[LinearConstraintTerm]
 
@@ -188,14 +185,14 @@ class LinearConstraint(AbstractConstraint):
         self,
         terms: list[LinearConstraintTerm],
         constant: Parameter | None = None,
-        tolerance: np.float64 | None = None,
+        tolerance: float | None = None,
     ) -> None:
         if not terms:
             msg = "LinearConstraint requires at least one term"
             raise EleanorError(msg)
 
-        self.constant = constant if constant is not None else ValueParameter(np.float64(0.0))
-        self.tolerance = tolerance if tolerance is not None else np.float64(1e-6)
+        self.constant = constant if constant is not None else ValueParameter(0.0)
+        self.tolerance = tolerance if tolerance is not None else 1e-6
         self.terms = sorted(terms, key=lambda t: t.parameter.volume(), reverse=True)
 
         self._dependent_term = None
@@ -236,15 +233,15 @@ class LinearConstraint(AbstractConstraint):
         c = constant_param.value
 
         if self._dependent_term is None:
-            lhs = np.float64(0.0)
+            lhs = 0.0
             for term in self._independent_terms:
                 term_param = valuation[registry.id(term.parameter)]
                 if not isinstance(term_param, ValueParameter):
                     msg = f"parameter {term.label()!r} is not resolved"
                     raise EleanorError(msg)
-                lhs = np.float64(lhs + term.coefficient * term.transform.forward(term_param.value))
-            if np.abs(lhs - c) > self.tolerance:
-                msg = f"LinearConstraint violated: |{lhs} - {c}| = {np.abs(lhs - c)} > tolerance {self.tolerance}"
+                lhs = lhs + term.coefficient * term.transform.forward(term_param.value)
+            if abs(lhs - c) > self.tolerance:
+                msg = f"LinearConstraint violated: |{lhs} - {c}| = {abs(lhs - c)} > tolerance {self.tolerance}"
                 raise EleanorError(msg)
             return {}
 
@@ -254,13 +251,13 @@ class LinearConstraint(AbstractConstraint):
             if not isinstance(term_param, ValueParameter):
                 msg = f"independent parameter {term.label()!r} is not resolved"
                 raise EleanorError(msg)
-            rhs = np.float64(rhs - term.coefficient * term.transform.forward(term_param.value))
+            rhs = rhs - term.coefficient * term.transform.forward(term_param.value)
 
         dep = self._dependent_term
         if dep.coefficient == 0.0:
             msg = "dependent term has zero coefficient; equation is unsolvable"
             raise EleanorError(msg)
-        dep_transformed = np.float64(rhs / dep.coefficient)
+        dep_transformed = rhs / dep.coefficient
         dep_value = dep.transform.inverse(dep_transformed)
         fixed = dep.parameter.fix(dep_value)
         if not dep.parameter.in_domain(fixed):
@@ -294,7 +291,7 @@ class LinearConstraint(AbstractConstraint):
                 msg = f"constraint term {i} coefficient must be numeric"
                 raise EleanorError(msg)
             try:
-                coefficient = np.float64(float(coeff_args))
+                coefficient = float(coeff_args)
             except (TypeError, ValueError) as exc:
                 msg = f"constraint term {i} coefficient must be numeric"
                 raise EleanorError(msg) from exc
@@ -325,14 +322,14 @@ class LinearConstraint(AbstractConstraint):
         if "constant" in raw:
             constant = load_parameter(cast(ParameterOrSource, raw["constant"]))
 
-        tolerance: np.float64 | None = None
+        tolerance: float | None = None
         if "tolerance" in raw:
             tolerance_args = raw["tolerance"]
             if isinstance(tolerance_args, bool) or not isinstance(tolerance_args, int | float | str):
                 msg = "constraint tolerance must be numeric"
                 raise EleanorError(msg)
             try:
-                tolerance = np.float64(float(tolerance_args))
+                tolerance = float(tolerance_args)
             except (TypeError, ValueError) as exc:
                 msg = "constraint tolerance must be numeric"
                 raise EleanorError(msg) from exc

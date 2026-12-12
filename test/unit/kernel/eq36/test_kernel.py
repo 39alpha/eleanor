@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import math
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
@@ -7,7 +8,6 @@ from types import SimpleNamespace
 from typing import cast
 from unittest import mock
 
-import numpy as np
 import pytest
 from eq36.commands import Eq3Error, Eq36TimeoutError, RunCode
 from eq36.inputs.common import BasisSwitch, ComponentFraction, DataFileCurve, Suppress
@@ -172,9 +172,9 @@ def _make_point(
 ) -> vs.Point:
     return vs.Point(
         kernel=KernelConfig(kind="eq36", settings=settings),
-        water_mass=np.float64(water_mass),
-        temperature=np.float64(temperature),
-        pressure=np.float64(pressure),
+        water_mass=float(water_mass),
+        temperature=float(temperature),
+        pressure=float(pressure),
         species=species or [],
         elements=elements or [],
         suppressions=suppressions or [],
@@ -189,7 +189,7 @@ def _make_point(
 
 
 def _o2(value: float = -60.0) -> list[Species]:
-    return [Species(name="O2(g)", value=np.float64(value))]
+    return [Species(name="O2(g)", value=float(value))]
 
 
 class _DummyCurve:
@@ -248,7 +248,7 @@ def test_get_molar_mass_requires_setup_returns_computed_value_and_returns_none_f
     with pytest.raises(EleanorError):
         _ = kernel.get_molar_mass("H2O")
 
-    sentinel = np.float64(18.015)
+    sentinel = 18.015
     data1 = SimpleNamespace(molar_mass=mock.Mock(return_value=sentinel))
     kernel._setup = True
     kernel._data1s = cast(list[tuple[Path, Data1]], [(Path("a.d1"), data1)])
@@ -262,7 +262,7 @@ def test_get_molar_mass_requires_setup_returns_computed_value_and_returns_none_f
 
 def test_get_molar_mass_forwards_mole_fractions_and_propagates_value_error(setup_kernel: Eq36Kernel) -> None:
     fractions = mock.sentinel.fractions
-    sentinel = np.float64(18.015)
+    sentinel = 18.015
     data1 = SimpleNamespace(molar_mass=mock.Mock(return_value=sentinel))
     setup_kernel._data1s = cast(list[tuple[Path, Data1]], [(Path("a.d1"), data1)])
 
@@ -278,7 +278,7 @@ def test_get_molar_mass_forwards_mole_fractions_and_propagates_value_error(setup
 
 
 def _stub_mineral() -> MineralReactant:
-    return MineralReactant(name="stub", log_moles=np.float64(0.0), titration_rate=np.float64(1.0))
+    return MineralReactant(name="stub", log_moles=0.0, titration_rate=1.0)
 
 
 def test_resolve_kernel_settings_permits_solids_and_sets_titration_when_reactants_present(
@@ -597,8 +597,8 @@ def test_setup_filters_data1_files_that_intersect_target_domain(kernel: Eq36Kern
     ("temperature", "expected_range", "expected_names"),
     [
         ({"mean": 25.0, "min": 20.0, "max": 30.0}, (20.0, 30.0), ["cold"]),
-        ({"mean": 250.0, "stddev": 10.0, "min": 200.0}, (200.0, np.inf), ["hot"]),
-        ({"mean": 25.0, "stddev": 1.0}, (-np.inf, np.inf), ["cold", "hot"]),
+        ({"mean": 250.0, "stddev": 10.0, "min": 200.0}, (200.0, math.inf), ["hot"]),
+        ({"mean": 25.0, "stddev": 1.0}, (-math.inf, math.inf), ["cold", "hot"]),
     ],
 )
 def test_setup_narrows_the_data1_search_to_a_normal_temperature_bounds(
@@ -720,7 +720,7 @@ def test_build_eq3_problem_requires_setup_before_writing(kernel: Eq36Kernel, dat
 def test_build_eq3_problem_rejects_unconstrained_redox_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.redox_species = "pe"
-    point = _make_point(settings, species=[Species(name="H+", value=np.float64(-7.0))])
+    point = _make_point(settings, species=[Species(name="H+", value=-7.0)])
 
     with pytest.raises(EleanorKernelError, match="is unconstrained"):
         _ = setup_kernel.build_eq3_problem(point, data1)
@@ -729,7 +729,7 @@ def test_build_eq3_problem_rejects_unconstrained_redox_species(setup_kernel: Eq3
 def test_build_eq3_problem_fo2_redox_requires_an_o2_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.redox_species = "fO2"
-    point = _make_point(settings, species=[Species(name="fO2", value=np.float64(-60.0))])
+    point = _make_point(settings, species=[Species(name="fO2", value=-60.0)])
 
     with pytest.raises(EleanorKernelError, match="cannot find redox species"):
         _ = setup_kernel.build_eq3_problem(point, data1)
@@ -746,11 +746,11 @@ def test_build_eq3_problem_does_not_require_a_species_for_the_o2_line(setup_kern
 @pytest.mark.parametrize(
     ("redox_species", "species", "expected"),
     [
-        ("fO2", Species(name="O2(g)", value=np.float64(-60.0)), LogFO2(log_bars=-60.0)),
-        ("O2(g)", Species(name="O2(g)", value=np.float64(-60.0)), LogFO2(log_bars=-60.0)),
-        ("pe", Species(name="pe", value=np.float64(4.0)), Pe(value=4.0)),
-        ("eh", Species(name="eh", value=np.float64(0.25)), Eh(volts=0.25)),
-        ("Fe+3", Species(name="Fe+3", value=np.float64(-5.0)), Couple(species="Fe+3")),
+        ("fO2", Species(name="O2(g)", value=-60.0), LogFO2(log_bars=-60.0)),
+        ("O2(g)", Species(name="O2(g)", value=-60.0), LogFO2(log_bars=-60.0)),
+        ("pe", Species(name="pe", value=4.0), Pe(value=4.0)),
+        ("eh", Species(name="eh", value=0.25), Eh(volts=0.25)),
+        ("Fe+3", Species(name="Fe+3", value=-5.0), Couple(species="Fe+3")),
     ],
 )
 def test_build_eq3_problem_maps_the_redox_constraint(
@@ -777,7 +777,7 @@ def test_build_eq3_problem_maps_the_problem_conditions(setup_kernel: Eq36Kernel,
         temperature=150.0,
         pressure=4.76,
         water_mass=0.5,
-        species=[*_o2(), Species(name="H+", value=np.float64(-7.0))],
+        species=[*_o2(), Species(name="H+", value=-7.0)],
         suppressions=[
             Suppression(name="Quartz", type=None, exceptions=[]),
             Suppression(name=None, type="minerals", exceptions=[]),
@@ -797,7 +797,7 @@ def test_build_eq3_problem_maps_the_problem_conditions(setup_kernel: Eq36Kernel,
 
 
 def test_build_eq3_problem_constrains_element_basis_species_by_molality(setup_kernel: Eq36Kernel, data1: Data1) -> None:
-    point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
+    point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=-3.0)])
     data1.get_strict_basis_species.return_value = AqueousSpecies(
         name="Na+", molar_mass=22.98977, composition={"Na": 1}, charge=1
     )
@@ -814,7 +814,7 @@ def test_build_eq3_problem_constrains_element_basis_species_by_molality(setup_ke
 def test_build_eq3_problem_applies_the_basis_map(setup_kernel: Eq36Kernel, data1: Data1) -> None:
     settings = _settings()
     settings.basis_map = {"Na+": "NaOH(aq)"}
-    point = _make_point(settings, species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
+    point = _make_point(settings, species=_o2(), elements=[Element(name="Na", log_molality=-3.0)])
     data1.get_strict_basis_species.return_value = AqueousSpecies(
         name="Na+", molar_mass=22.98977, composition={"Na": 1}, charge=1
     )
@@ -831,7 +831,7 @@ def test_build_eq3_problem_applies_the_basis_map(setup_kernel: Eq36Kernel, data1
 
 
 def test_build_eq3_problem_raises_when_element_has_no_basis_species(setup_kernel: Eq36Kernel, data1: Data1) -> None:
-    point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
+    point = _make_point(_settings(), species=_o2(), elements=[Element(name="Na", log_molality=-3.0)])
 
     with pytest.raises(Exception, match="no basis species found for Na"):
         _ = setup_kernel.build_eq3_problem(point, data1)
@@ -842,7 +842,7 @@ def test_build_eq3_problem_raises_when_the_switched_basis_species_is_missing(
 ) -> None:
     settings = _settings()
     settings.basis_map = {"Na+": "NaOH(aq)"}
-    point = _make_point(settings, species=_o2(), elements=[Element(name="Na", log_molality=np.float64(-3.0))])
+    point = _make_point(settings, species=_o2(), elements=[Element(name="Na", log_molality=-3.0)])
     data1.get_strict_basis_species.return_value = AqueousSpecies(
         name="Na+", molar_mass=22.98977, composition={"Na": 1}, charge=1
     )
@@ -955,7 +955,7 @@ def test_build_eq6_problem_requires_eq6_config(kernel: Eq36Kernel) -> None:
 def test_build_eq6_problem_rejects_unconstrained_redox_species(kernel: Eq36Kernel) -> None:
     settings = _settings()
     settings.redox_species = "pe"
-    point = _make_point(settings, species=[Species(name="H+", value=np.float64(-7.0))])
+    point = _make_point(settings, species=[Species(name="H+", value=-7.0)])
 
     with pytest.raises(EleanorKernelError, match="is unconstrained"):
         _ = kernel.build_eq6_problem(point)
@@ -995,33 +995,33 @@ def test_build_eq6_problem_maps_every_reactant_kind(kernel: Eq36Kernel) -> None:
         _settings(),
         species=_o2(),
         mineral_reactants=[
-            MineralReactant(name="Calcite", log_moles=np.float64(0.0), titration_rate=np.float64(1.0)),
+            MineralReactant(name="Calcite", log_moles=0.0, titration_rate=1.0),
         ],
         solid_solution_reactants=[
             SolidSolutionReactant(
                 name="olivine-ss",
-                log_moles=np.float64(-1.0),
-                titration_rate=np.float64(2.0),
+                log_moles=-1.0,
+                titration_rate=2.0,
                 end_members=[
-                    SolidSolutionReactantEndMembers(name="forsterite", fraction=np.float64(0.6)),
-                    SolidSolutionReactantEndMembers(name="fayalite", fraction=np.float64(0.4)),
+                    SolidSolutionReactantEndMembers(name="forsterite", fraction=0.6),
+                    SolidSolutionReactantEndMembers(name="fayalite", fraction=0.4),
                 ],
             ),
         ],
         special_reactants=[
             SpecialReactant(
                 name="SR",
-                log_moles=np.float64(1.0),
-                titration_rate=np.float64(3.0),
+                log_moles=1.0,
+                titration_rate=3.0,
                 composition=[
                     SpecialReactantComposition(element="Na", count=1),
                     SpecialReactantComposition(element="Cl", count=1),
                 ],
             ),
         ],
-        element_reactants=[ElementReactant(name="Na", log_moles=np.float64(-2.0), titration_rate=np.float64(4.0))],
-        aqueous_reactants=[AqueousReactant(name="Na+", log_moles=np.float64(-3.0), titration_rate=np.float64(5.0))],
-        gas_reactants=[GasReactant(name="CO2(g)", log_moles=np.float64(-4.0), titration_rate=np.float64(6.0))],
+        element_reactants=[ElementReactant(name="Na", log_moles=-2.0, titration_rate=4.0)],
+        aqueous_reactants=[AqueousReactant(name="Na+", log_moles=-3.0, titration_rate=5.0)],
+        gas_reactants=[GasReactant(name="CO2(g)", log_moles=-4.0, titration_rate=6.0)],
     )
 
     problem = kernel.build_eq6_problem(point)
@@ -1070,7 +1070,7 @@ def test_build_eq6_problem_maps_every_reactant_kind(kernel: Eq36Kernel) -> None:
 
 
 def test_build_eq6_problem_maps_fixed_gas_reactants_to_fixed_fugacities(kernel: Eq36Kernel) -> None:
-    fixed_gas = FixedGasReactant(name="O2(g)", log_moles=np.float64(0.0), log_fugacity=np.float64(-50.0))
+    fixed_gas = FixedGasReactant(name="O2(g)", log_moles=0.0, log_fugacity=-50.0)
     point = _make_point(_settings(), species=_o2(), fixed_gas_reactants=[fixed_gas])
 
     problem = kernel.build_eq6_problem(point)
@@ -1101,8 +1101,8 @@ def test_build_eq6_problem_maps_the_temperature_option(kernel: Eq36Kernel, jtemp
     settings = _settings()
     assert settings.eq6_config is not None
     settings.eq6_config.jtemp = jtemp
-    settings.eq6_config.ttk1 = np.float64(2.5)
-    settings.eq6_config.ttk2 = np.float64(25.0)
+    settings.eq6_config.ttk1 = 2.5
+    settings.eq6_config.ttk2 = 25.0
     point = _make_point(settings, species=_o2(), temperature=150.0)
 
     problem = kernel.build_eq6_problem(point)
@@ -1179,12 +1179,12 @@ def test_build_eq6_problem_maps_the_run_parameters(kernel: Eq36Kernel) -> None:
     settings = _settings()
     assert settings.eq6_config is not None
     config = settings.eq6_config
-    config.xi_min, config.xi_max = np.float64(0.5), np.float64(50.0)
-    config.time_min, config.time_max = np.float64(1.0), np.float64(2.0)
-    config.ph_min, config.ph_max = np.float64(3.0), np.float64(4.0)
-    config.eh_min, config.eh_max = np.float64(-0.5), np.float64(0.5)
-    config.log_fo2_min, config.log_fo2_max = np.float64(-70.0), np.float64(-1.0)
-    config.aw_min, config.aw_max = np.float64(0.1), np.float64(0.9)
+    config.xi_min, config.xi_max = 0.5, 50.0
+    config.time_min, config.time_max = 1.0, 2.0
+    config.ph_min, config.ph_max = 3.0, 4.0
+    config.eh_min, config.eh_max = -0.5, 0.5
+    config.log_fo2_min, config.log_fo2_max = -70.0, -1.0
+    config.aw_min, config.aw_max = 0.1, 0.9
 
     problem = _build_eq6_problem(kernel, settings)
 
@@ -1209,14 +1209,14 @@ def test_build_eq6_problem_maps_the_print_intervals(kernel: Eq36Kernel) -> None:
     settings = _settings()
     assert settings.eq6_config is not None
     config = settings.eq6_config
-    config.xi_print_interval = np.float64(1.0)
-    config.log_xi_print_interval = np.float64(2.0)
-    config.time_print_interval = np.float64(3.0)
-    config.log_time_print_interval = np.float64(4.0)
-    config.ph_print_interval = np.float64(5.0)
-    config.eh_print_interval = np.float64(6.0)
-    config.log_fo2_print_interval = np.float64(7.0)
-    config.aw_print_interval = np.float64(8.0)
+    config.xi_print_interval = 1.0
+    config.log_xi_print_interval = 2.0
+    config.time_print_interval = 3.0
+    config.log_time_print_interval = 4.0
+    config.ph_print_interval = 5.0
+    config.eh_print_interval = 6.0
+    config.log_fo2_print_interval = 7.0
+    config.aw_print_interval = 8.0
     config.steps_print_interval = 9
 
     problem = _build_eq6_problem(kernel, settings)
@@ -1487,7 +1487,7 @@ def test_convert_eq3_output_rejects_incomplete_steps(changes: dict[str, object],
 
 
 def _with_nan[T](entries: list[T], name: str, field: str) -> list[T]:
-    return [replace(entry, **{field: np.nan}) if entry.name == name else entry for entry in entries]
+    return [replace(entry, **{field: math.nan}) if entry.name == name else entry for entry in entries]
 
 
 def test_convert_eq3_output_drops_pure_solids_with_overflowed_affinities() -> None:
@@ -1497,7 +1497,7 @@ def test_convert_eq3_output_drops_pure_solids_with_overflowed_affinities() -> No
 
     assert "antigorite" not in names
     assert "amesite,7a" not in names
-    assert not any(np.isnan(s.affinity) or np.isnan(s.log_qk) for s in point.pure_solids)
+    assert not any(math.isnan(s.affinity) or math.isnan(s.log_qk) for s in point.pure_solids)
 
 
 @pytest.mark.parametrize("field", ["log_qk", "affinity"])
@@ -1579,7 +1579,7 @@ def test_convert_eq6_output_reads_the_last_step_of_a_real_output(case: str, expe
     assert len(point.gases) == 11
     assert not any(species.name == "O2(g)" for species in point.aqueous_species)
     assert [reactant.name for reactant in point.reactants] == ["olivine-ss"]
-    assert [solid.name for solid in point.pure_solids if np.isfinite(solid.log_moles)] == ["magnetite"]
+    assert [solid.name for solid in point.pure_solids if math.isfinite(solid.log_moles)] == ["magnetite"]
     assert point.custom_properties["solid_mass_created"] == pytest.approx(expected["solid_mass_created"])
     assert point.custom_properties["solid_mass_change"] == pytest.approx(expected["solid_mass_change"])
 
@@ -1626,7 +1626,7 @@ def test_convert_eq6_output_reads_the_full_path_of_a_real_output(case: str, expe
 
     assert len(path) == expected["steps"]
     assert all(point.stage == "eq6" for point in path)
-    assert np.isneginf(first.log_xi)
+    assert first.log_xi == -math.inf
     assert last.log_xi == pytest.approx(-0.9188868277797307)
     log_xis = [float(point.log_xi) for point in path]
     assert log_xis == sorted(log_xis)
@@ -1690,8 +1690,8 @@ def test_convert_eq6_output_takes_precipitated_solids_from_the_es_summary(
     """The grand summary lists the reactants too, so it must never mark a phase as precipitated."""
     point = _eq6_path(f"{case}/problem.6o")[step]
 
-    assert [s.name for s in point.pure_solids if np.isfinite(s.log_moles)] == pure_solids
-    assert [s.name for s in point.solid_solutions if np.isfinite(s.log_moles)] == solid_solutions
+    assert [s.name for s in point.pure_solids if math.isfinite(s.log_moles)] == pure_solids
+    assert [s.name for s in point.solid_solutions if math.isfinite(s.log_moles)] == solid_solutions
     assert point.custom_properties["solid_mass_created"] == created
     assert point.custom_properties["solid_mass_destroyed"] == destroyed
     assert point.custom_properties["solid_mass_change"] == change
@@ -1702,8 +1702,8 @@ def test_convert_eq6_output_gives_precipitated_solid_solutions_their_end_members
     serpentine = next(s for s in last.solid_solutions if s.name == "serpentine-ss")
 
     assert [em.name for em in serpentine.end_members] == ["chrysotile", "greenalite", "Mg-cronstedtite"]
-    assert all(np.isfinite(em.log_moles) for em in serpentine.end_members)
-    assert all(s.end_members == [] for s in last.solid_solutions if not np.isfinite(s.log_moles))
+    assert all(math.isfinite(em.log_moles) for em in serpentine.end_members)
+    assert all(s.end_members == [] for s in last.solid_solutions if not math.isfinite(s.log_moles))
 
 
 def test_convert_eq6_output_drops_pure_solids_with_overflowed_affinities() -> None:
@@ -1716,7 +1716,7 @@ def test_convert_eq6_output_drops_pure_solids_with_overflowed_affinities() -> No
     assert "amesite,7a" not in first
     assert "antigorite" in last
     assert "amesite,7a" not in last
-    assert not any(np.isnan(s.affinity) or np.isnan(s.log_qk) for point in path for s in point.pure_solids)
+    assert not any(math.isnan(s.affinity) or math.isnan(s.log_qk) for point in path for s in point.pure_solids)
 
 
 def test_convert_eq6_output_records_the_amount_of_a_fixed_fugacity_phase() -> None:
@@ -1728,7 +1728,7 @@ def test_convert_eq6_output_records_the_amount_of_a_fixed_fugacity_phase() -> No
     assert fixed.affinity == 0.0
     assert fixed.log_moles == pytest.approx(1.9998)
     assert fixed.log_mass == pytest.approx(3.447142520548028)
-    assert np.isneginf(fixed.log_volume)
+    assert fixed.log_volume == -math.inf
 
 
 AFFINITY_CASES = pytest.mark.parametrize(
@@ -1781,7 +1781,7 @@ def last_eq6_step() -> object:
 def test_convert_step_reads_log_xi_of_zero_as_negative_infinity(last_eq6_step: object) -> None:
     step = replace(last_eq6_step, conditions=replace(last_eq6_step.conditions, xi=0.0, log_xi=-99999.0))
 
-    assert np.isneginf(convert_step(step).log_xi)
+    assert convert_step(step).log_xi == -math.inf
 
 
 def test_convert_step_raises_a_reported_error() -> None:
@@ -1860,7 +1860,7 @@ def test_convert_step_drops_end_members_with_nan_saturation_states(last_eq6_step
 
     serpentine = next(s for s in point.solid_solutions if s.name == "serpentine-ss")
     assert [em.name for em in serpentine.end_members] == [em.name for em in target.end_members[1:]]
-    assert np.isfinite(serpentine.log_moles)
+    assert math.isfinite(serpentine.log_moles)
 
 
 # -- filters ------------------------------------------------------------------
@@ -1872,7 +1872,7 @@ def test_filter_operations_and_conditions_match() -> None:
 
 def _es_species(name: str, log_molality: float) -> mock.MagicMock:
     # ``name`` is reserved by the MagicMock constructor, so it is assigned afterwards.
-    species = mock.MagicMock(log_molality=np.float64(log_molality))
+    species = mock.MagicMock(log_molality=float(log_molality))
     species.name = name
     return species
 
@@ -1883,7 +1883,7 @@ def _es_point(species: list[mock.MagicMock]) -> mock.MagicMock:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("-inf", -np.inf), ("  INF ", np.inf), ("+infinity", np.inf), (3, 3.0), (-2.5, -2.5)],
+    [("-inf", -math.inf), ("  INF ", math.inf), ("+infinity", math.inf), (3, 3.0), (-2.5, -2.5)],
 )
 def test_require_float_accepts_infinite_sentinels_and_numbers(value: object, expected: float) -> None:
     assert float(_require_float(value, "x")) == expected
@@ -1899,25 +1899,25 @@ def test_comparators_cover_numeric_and_typed_equality() -> None:
     lt, le, ge, gt = (FILTER_CONDITIONS[key] for key in ("lt", "le", "ge", "gt"))
     eq, ne = FILTER_CONDITIONS["eq"], FILTER_CONDITIONS["ne"]
 
-    assert lt(np.float64(-8.0), -6, "v", "c")
-    assert not lt(np.float64(-6.0), -6, "v", "c")
-    assert le(np.float64(-6.0), -6, "v", "c")
-    assert ge(np.float64(-6.0), -6, "v", "c")
-    assert gt(np.float64(-5.0), -6, "v", "c")
+    assert lt(-8.0, -6, "v", "c")
+    assert not lt(-6.0, -6, "v", "c")
+    assert le(-6.0, -6, "v", "c")
+    assert ge(-6.0, -6, "v", "c")
+    assert gt(-5.0, -6, "v", "c")
 
     # Same-typed operands (e.g. the ``stage`` string) compare directly.
     assert eq("eq3", "eq3", "v", "c")
     assert not eq("eq3", "eq6", "v", "c")
     assert ne("eq3", "eq6", "v", "c")
     # Mixed numeric types fall through to float coercion.
-    assert eq(np.float64(3.0), 3, "v", "c")
+    assert eq(3.0, 3, "v", "c")
 
 
 def test_comparators_report_offending_operand_by_name() -> None:
     with pytest.raises(EleanorError, match="value_label"):
         _ = FILTER_CONDITIONS["lt"]("not-a-number", -6, "value_label", "threshold_label")
     with pytest.raises(EleanorError, match="threshold_label"):
-        _ = FILTER_CONDITIONS["lt"](np.float64(-6.0), "not-a-number", "value_label", "threshold_label")
+        _ = FILTER_CONDITIONS["lt"](-6.0, "not-a-number", "value_label", "threshold_label")
 
 
 def test_matches_query_keeps_and_rejects_points_by_threshold() -> None:
@@ -1972,7 +1972,7 @@ def test_matches_query_requires_exactly_one_operator_per_column() -> None:
     query = compile_query(es.Point, {"row_scope": "order", "columns": ["self.ph"]})
 
     with pytest.raises(EleanorKernelError, match="exactly one of"):
-        _ = _matches_query(query)(mock.MagicMock(ph=np.float64(7.0)))
+        _ = _matches_query(query)(mock.MagicMock(ph=7.0))
 
 
 def test_run_applies_filter_to_combined_results(kernel: Eq36Kernel, mocker: MockerFixture) -> None:

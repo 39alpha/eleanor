@@ -1,21 +1,35 @@
-import datetime as dt
-import hashlib
+import math
 import os
 import uuid
 from enum import StrEnum
 from pathlib import Path
-from typing import Never, Protocol, cast
-
-import numpy as np
+from typing import Never, cast
 
 from eleanor.exceptions import EleanorError
 from eleanor.typing import StrPath
 
+NEG_INF = float("-inf")
+POS_INF = float("inf")
+NAN = float("nan")
 
-class HashLike(Protocol):
-    def update(self, obj: bytes, /) -> object: ...
 
-    def hexdigest(self) -> str: ...
+def safe_pow(base: float, exp: float) -> float:
+    try:
+        return math.pow(base, exp)
+    except OverflowError:
+        return POS_INF
+
+
+def safe_log10(value: float) -> float:
+    if value > 0:
+        return math.log10(value)
+    if value == 0:
+        return NEG_INF
+    return NAN
+
+
+def isclose(a: float, b: float, *, rtol: float = 1e-5, atol: float = 1e-8) -> bool:
+    return math.isclose(a, b, rel_tol=rtol, abs_tol=atol)
 
 
 class StrLoc(StrEnum):
@@ -51,16 +65,6 @@ def find_files(match: str, location: StrPath = ".", str_loc: StrLoc = StrLoc.SUF
     return file_names, file_paths
 
 
-def ensure_directory(path: StrPath) -> None:
-    """
-    This code checks for the dir being created. It will make the directory if it doesn't exist.
-
-    :param path: directory path to be created
-    :type path: str
-    """
-    Path(path).mkdir(parents=True, exist_ok=True)
-
-
 class NumberFormat(StrEnum):
     """
     A utility class to make formatting numeric values more expressive.
@@ -70,7 +74,7 @@ class NumberFormat(StrEnum):
     FLOATING = "f"
     ADAPTIVE = "g"
 
-    def fmt(self, value: np.float64, precision: int) -> str:
+    def fmt(self, value: float, precision: int) -> str:
         """
         Format a numeric value as a string to some precision.
 
@@ -87,22 +91,6 @@ class NumberFormat(StrEnum):
             raise EleanorError(msg)
 
         return "{value:.{precision}{fmt}}".format(value=value, precision=precision, fmt=self)
-
-
-def log_rng(mid: np.floating, error_in_frac: np.floating) -> list[np.floating]:
-    """
-    Compute the base-10 logarithm of `mid` plus-or-minus some error.
-
-    :param mid: the central value
-    :type mid: np.float64
-
-    :param error_in_frac: the +/- fraction
-    :type error_in_frac: np.float64
-
-    :return: the base-10 log of `mid +/- error_in_frac * mid`
-    :rtype: list[np.float64]
-    """
-    return [np.log10(mid * _) for _ in [1 - error_in_frac, 1 + error_in_frac]]
 
 
 class WorkingDirectory:
@@ -139,67 +127,16 @@ class WorkingDirectory:
         self.cwd, self.path = self.path, self.cwd
 
 
-def hash_file(path: StrPath, hasher: HashLike | None = None) -> str:
-    """
-    Hash the contents of a file
-
-    :param path: the path to the filename
-    :type path: str | Path
-
-    :param hasher: an (optional) hasher algorithm, defaults to `haslib.sha256`
-    :type hasher: haslib._Hash | None
-
-    :return: the hex-encoded hash of the file's contents
-    :rtype: str
-    """
-    if hasher is None:
-        hasher = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(4096), b""):
-            _ = hasher.update(chunk)
-    return hasher.hexdigest()
-
-
-def hash_dir(path: StrPath, hasher: HashLike | None = None) -> str:
-    """
-    Compute the hash of a named directory (sha256 by default). The hash is computed in a
-    depth-first fashion. For a given directory, this function is called on each subdirectory in
-    sorted order. Then :func:`hash_file` is called on each file at that level.
-
-    :param path: path to a directory
-    :type path: str | Path
-
-    :param hasher: an (optional) hasher algorithm, defaults to `haslib.sha256`
-
-    :return: the hex-encode sha256 hash of the file contents
-    :rtype: str
-    """
-    if hasher is None:
-        hasher = hashlib.sha256()
-
-    contents = list(Path(path).iterdir())
-
-    for dir in sorted(dir for dir in contents if dir.is_dir()):
-        _ = hash_dir(dir, hasher)
-
-    for filename in sorted(file for file in contents if file.is_file()):
-        _ = hash_file(filename, hasher)
-
-    return hasher.hexdigest()
-
-
-def convert_to_number(value: float | np.floating | str) -> int | np.float64:
-    if isinstance(value, int) and not isinstance(value, bool):
+def convert_to_number(value: float | str) -> int | float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value
-    if isinstance(value, (float, np.floating)):
-        return np.float64(value)
     if isinstance(value, str):
         try:
             return int(value)
         except ValueError:
             pass
         try:
-            return np.float64(value)
+            return float(value)
         except ValueError:
             pass
     msg = "could not convert value to numeric type"
@@ -211,13 +148,6 @@ def is_list_of(value: object, types: type | tuple[type, ...]) -> bool:
         return False
     items = cast(list[object], value)
     return all(isinstance(item, types) for item in items)
-
-
-def parse_date(date: str) -> dt.date | dt.datetime:
-    try:
-        return dt.date.fromisoformat(date)
-    except ValueError:
-        return dt.datetime.fromisoformat(date)
 
 
 def raise_field_error(
@@ -310,12 +240,10 @@ def require_dict[T](value: object, field_name: str) -> dict[str, T]:
     return cast(dict[str, T], cast(object, value))
 
 
-def require_float(value: object, field_name: str) -> np.float64:
+def require_float(value: object, field_name: str) -> float:
     """Validate that ``value`` is a float at runtime"""
-    if isinstance(value, float) or (isinstance(value, int) and not isinstance(value, bool)):
-        return np.float64(value)
-    if isinstance(value, np.floating):
-        return cast(np.float64, value)
+    if isinstance(value, (float, int)) and not isinstance(value, bool):
+        return float(value)
     raise_field_error(value, field_name, "must be a floating-point number")
 
 
@@ -376,11 +304,7 @@ def guard_is_bool(value: object, field_name: str) -> None:
 
 
 def guard_is_float(value: object, field_name: str) -> None:
-    if not (
-        isinstance(value, float)
-        or (isinstance(value, int) and not isinstance(value, bool))
-        or isinstance(value, np.floating)
-    ):
+    if not isinstance(value, (float, int)) or isinstance(value, bool):
         raise_field_error(value, field_name, "must be a floating-point number")
 
 

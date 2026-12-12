@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Literal, Self, TypedDict, Unpack, cast, final
+from typing import TYPE_CHECKING, Literal, Self, TypedDict, Unpack, cast, final
 
-import numpy as np
 import yaml
 
 from eleanor.config.constraint import ConstraintConfig
@@ -30,6 +29,9 @@ from eleanor.util import (
 )
 from eleanor.variable_space import Point as VSPoint
 from eleanor.version import __version__
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _TOML_LINE = re.compile(r"^\s*(\[\[?[\w.\"' -]+\]\]?|[\w.\"'-]+\s*=)")
 
@@ -223,6 +225,8 @@ class Order:
 
     @cached_property
     def rng(self) -> np.random.Generator:
+        import numpy as np
+
         return np.random.default_rng(seed=self.seed)
 
     @classmethod
@@ -340,7 +344,7 @@ class Order:
 
         return parameters
 
-    def volume(self) -> np.float64:
+    def volume(self) -> float:
         return parameter_space_volume(self.parameters())
 
     def dimensions(self) -> int:

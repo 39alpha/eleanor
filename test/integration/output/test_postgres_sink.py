@@ -1,18 +1,4 @@
-"""Real-Postgres integration tests for the rewritten output sink.
-
-These tests are *gated* on the ``ELEANOR_TEST_DATABASE_URL`` environment
-variable. When the variable is unset (the default for local dev), every
-test in this file skips with a clear message. CI lanes that want
-wire-level coverage should provision a Postgres instance and export
-``ELEANOR_TEST_DATABASE_URL=postgresql://user:pass@host:port/dbname``
-(only the credentials are read; the URL is parsed on each test).
-
-Each test starts from a freshly-recreated ``public`` schema so cross-test
-contamination cannot mask correctness regressions. The fixture also
-clears the persistence layer's process-local connection cache between
-tests so each test exercises the lazy-open path in :func:`connect`.
-"""
-
+import math
 import os
 import unittest
 import unittest.mock as mock
@@ -26,7 +12,6 @@ import eleanor.equilibrium_space as core_es
 from eleanor.exceptions import EleanorError
 from eleanor.output import ErrorInfo
 import eleanor.variable_space as core_vs
-import numpy as np
 import psycopg
 from eleanor.config.kernel import KernelConfig
 from eleanor.kernel.exceptions import EleanorKernelError
@@ -113,10 +98,10 @@ def _make_kernel() -> KernelConfig:
     return KernelConfig(kind="test-kernel", settings=KernelSettings(timeout=None))
 
 
-_DEFAULT_WATER_MASS: np.float64 = np.float64(1.0)
+_DEFAULT_WATER_MASS: float = 1.0
 
 
-def _make_vs_point(*, water_mass: np.float64 = _DEFAULT_WATER_MASS) -> core_vs.Point:
+def _make_vs_point(*, water_mass: float = _DEFAULT_WATER_MASS) -> core_vs.Point:
     """Return a :class:`core_vs.Point` with empty side-collections by default.
 
     Tests overlay specific child collections (``elements``, ``species``,
@@ -127,8 +112,8 @@ def _make_vs_point(*, water_mass: np.float64 = _DEFAULT_WATER_MASS) -> core_vs.P
     return core_vs.Point(
         kernel=_make_kernel(),
         water_mass=water_mass,
-        temperature=np.float64(25.0),
-        pressure=np.float64(1.0),
+        temperature=25.0,
+        pressure=1.0,
         elements=[],
         species=[],
         suppressions=[],
@@ -161,17 +146,17 @@ def _make_es_point(
     now = datetime.now()
     return core_es.Point(
         stage="eq3",
-        temperature=np.float64(25.0),
-        pressure=np.float64(1.0),
-        ph=np.float64(7.0),
-        log_fo2=-np.float64(60.0),
-        eh=np.float64(0.1),
-        log_activity_water=-np.float64(0.01),
-        log_ionic_strength=-np.float64(2.0),
-        solute_mass=np.float64(0.1),
-        solvent_mass=np.float64(1.0),
-        solution_mass=np.float64(1.1),
-        tds=np.float64(100.0),
+        temperature=25.0,
+        pressure=1.0,
+        ph=7.0,
+        log_fo2=-60.0,
+        eh=0.1,
+        log_activity_water=-0.01,
+        log_ionic_strength=-2.0,
+        solute_mass=0.1,
+        solvent_mass=1.0,
+        solution_mass=1.1,
+        tds=100.0,
         elements=elements or [],
         aqueous_species=aqueous_species or [],
         pure_solids=pure_solids or [],
@@ -182,20 +167,20 @@ def _make_es_point(
         start_date=now,
         complete_date=now,
         custom_properties={
-            "mole_fraction_water": np.float64(0.98),
-            "log_gamma_water": np.float64(0.02),
-            "pe": np.float64(4.0),
-            "Ah": np.float64(1.2),
-            "log_stoichiometric_ionic_strength": -np.float64(1.8),
-            "ionic_asymmetry": np.float64(0.006),
-            "stoichiometric_ionic_asymmetry": np.float64(0.007),
-            "osmotic_coefficient": np.float64(0.8),
-            "stoichiometric_osmotic_coefficient": np.float64(0.81),
-            "log_sum_molalities": -np.float64(1.0),
-            "log_sum_stoichiometric_molalities": -np.float64(0.9),
-            "charge_imbalance": np.float64(0.0),
-            "solute_fraction": np.float64(0.1),
-            "solvent_fraction": np.float64(0.9),
+            "mole_fraction_water": 0.98,
+            "log_gamma_water": 0.02,
+            "pe": 4.0,
+            "Ah": 1.2,
+            "log_stoichiometric_ionic_strength": -1.8,
+            "ionic_asymmetry": 0.006,
+            "stoichiometric_ionic_asymmetry": 0.007,
+            "osmotic_coefficient": 0.8,
+            "stoichiometric_osmotic_coefficient": 0.81,
+            "log_sum_molalities": -1.0,
+            "log_sum_stoichiometric_molalities": -0.9,
+            "charge_imbalance": 0.0,
+            "solute_fraction": 0.1,
+            "solvent_fraction": 0.9,
         },
     )
 
@@ -353,10 +338,10 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
 
         point = _make_vs_point()
         point.elements = [
-            core_vs.Element(name="Na", log_molality=-np.float64(1.0)),
-            core_vs.Element(name="Cl", log_molality=-np.float64(1.0)),
+            core_vs.Element(name="Na", log_molality=-1.0),
+            core_vs.Element(name="Cl", log_molality=-1.0),
         ]
-        point.species = [core_vs.Species(name="H+", value=-np.float64(7.0))]
+        point.species = [core_vs.Species(name="H+", value=-7.0)]
         point.suppressions = [
             core_vs.Suppression(
                 name="graphite",
@@ -372,31 +357,31 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
         point.mineral_reactants = [
             core_vs.MineralReactant(
                 name="forsterite",
-                log_moles=np.float64(0.0),
-                titration_rate=np.float64(1.0),
+                log_moles=0.0,
+                titration_rate=1.0,
             ),
         ]
         point.aqueous_reactants = [
-            core_vs.AqueousReactant(name="Na+", log_moles=-np.float64(1.0), titration_rate=np.float64(1.0)),
+            core_vs.AqueousReactant(name="Na+", log_moles=-1.0, titration_rate=1.0),
         ]
         point.gas_reactants = [
             core_vs.GasReactant(
                 name="CO2(g)",
-                log_moles=-np.float64(3.0),
-                titration_rate=np.float64(1.0),
+                log_moles=-3.0,
+                titration_rate=1.0,
             ),
         ]
         point.element_reactants = [
-            core_vs.ElementReactant(name="Fe", log_moles=-np.float64(6.0), titration_rate=np.float64(1.0)),
+            core_vs.ElementReactant(name="Fe", log_moles=-6.0, titration_rate=1.0),
         ]
         point.fixed_gas_reactants = [
-            core_vs.FixedGasReactant(name="O2(g)", log_moles=-np.float64(2.0), log_fugacity=-np.float64(2.0)),
+            core_vs.FixedGasReactant(name="O2(g)", log_moles=-2.0, log_fugacity=-2.0),
         ]
         point.special_reactants = [
             core_vs.SpecialReactant(
                 name="custom-mineral",
-                log_moles=np.float64(0.0),
-                titration_rate=np.float64(1.0),
+                log_moles=0.0,
+                titration_rate=1.0,
                 composition=[
                     core_vs.SpecialReactantComposition(element="Fe", count=1),
                     core_vs.SpecialReactantComposition(element="O", count=2),
@@ -406,11 +391,11 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
         point.solid_solution_reactants = [
             core_vs.SolidSolutionReactant(
                 name="ss-reactant-0",
-                log_moles=np.float64(0.0),
-                titration_rate=np.float64(1.0),
+                log_moles=0.0,
+                titration_rate=1.0,
                 end_members=[
-                    core_vs.SolidSolutionReactantEndMembers(name="em-a", fraction=np.float64(0.5)),
-                    core_vs.SolidSolutionReactantEndMembers(name="em-b", fraction=np.float64(0.5)),
+                    core_vs.SolidSolutionReactantEndMembers(name="em-a", fraction=0.5),
+                    core_vs.SolidSolutionReactantEndMembers(name="em-b", fraction=0.5),
                 ],
             ),
         ]
@@ -421,62 +406,62 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
                 elements=[
                     core_es.Element(
                         name="Na",
-                        log_molality=-np.float64(1.0),
-                        mass_fraction=np.float64(0.5),
+                        log_molality=-1.0,
+                        mass_fraction=0.5,
                     ),
                 ],
                 aqueous_species=[
                     core_es.AqueousSpecies(
                         name="Na+",
-                        log_molality=-np.float64(1.0),
-                        log_activity=-np.float64(1.1),
-                        log_gamma=-np.float64(0.1),
+                        log_molality=-1.0,
+                        log_activity=-1.1,
+                        log_gamma=-0.1,
                     ),
                 ],
                 pure_solids=[
-                    core_es.PureSolid(name="Halite", log_qk=np.float64(0.0), affinity=np.float64(0.0)),
+                    core_es.PureSolid(name="Halite", log_qk=0.0, affinity=0.0),
                 ],
-                gases=[core_es.Gas(name="CO2(g)", log_fugacity=-np.float64(3.5))],
+                gases=[core_es.Gas(name="CO2(g)", log_fugacity=-3.5)],
                 # ES-side reactants are accumulated in the same
                 # VS-point-pooled fashion as the other ES leaf tables.
                 reactants=[
                     core_es.Reactant(
                         name="forsterite",
-                        affinity=np.float64(1.0),
-                        relative_rate=np.float64(1.0),
-                        log_moles_reacted=-np.float64(2.0),
-                        log_moles_remaining=-np.float64(1.0),
-                        log_mass_reacted=-np.float64(2.0),
-                        log_mass_remaining=-np.float64(1.0),
+                        affinity=1.0,
+                        relative_rate=1.0,
+                        log_moles_reacted=-2.0,
+                        log_moles_remaining=-1.0,
+                        log_mass_reacted=-2.0,
+                        log_mass_remaining=-1.0,
                     ),
                 ],
                 redox_reactions=[
                     core_es.RedoxReaction(
                         couple="O2/H2O",
-                        eh=np.float64(0.8),
-                        pe=np.float64(13.5),
-                        log_fo2=-np.float64(60.0),
-                        ah=np.float64(1.0),
+                        eh=0.8,
+                        pe=13.5,
+                        log_fo2=-60.0,
+                        ah=1.0,
                     ),
                 ],
                 solid_solutions=[
                     core_es.SolidSolution(
                         name="ss0",
-                        log_qk=np.float64(0.0),
-                        affinity=np.float64(0.0),
-                        log_moles=np.float64(-np.inf),
-                        log_mass=np.float64(-np.inf),
-                        log_volume=np.float64(-np.inf),
+                        log_qk=0.0,
+                        affinity=0.0,
+                        log_moles=-math.inf,
+                        log_mass=-math.inf,
+                        log_volume=-math.inf,
                         end_members=[
                             core_es.EndMember(
                                 name="ss0_em0",
-                                log_qk=np.float64(0.0),
-                                affinity=np.float64(0.0),
+                                log_qk=0.0,
+                                affinity=0.0,
                             ),
                             core_es.EndMember(
                                 name="ss0_em1",
-                                log_qk=np.float64(0.0),
-                                affinity=np.float64(0.0),
+                                log_qk=0.0,
+                                affinity=0.0,
                             ),
                         ],
                     ),
@@ -486,16 +471,16 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
                 elements=[
                     core_es.Element(
                         name="Cl",
-                        log_molality=-np.float64(1.0),
-                        mass_fraction=np.float64(0.5),
+                        log_molality=-1.0,
+                        mass_fraction=0.5,
                     )
                 ],
                 aqueous_species=[
                     core_es.AqueousSpecies(
                         name="Cl-",
-                        log_molality=-np.float64(1.0),
-                        log_activity=-np.float64(1.1),
-                        log_gamma=-np.float64(0.1),
+                        log_molality=-1.0,
+                        log_activity=-1.1,
+                        log_gamma=-0.1,
                     ),
                 ],
             ),
@@ -555,45 +540,43 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
 
         self.assertIsInstance(vs_id, uuid.UUID)
 
-    def test_insert_point_float64_values_round_trip(self) -> None:
+    def test_insert_point_float_values_round_trip(self) -> None:
         """
-        Ensure np.float64 values survive the Postgres write/read round-trip
+        Ensure float values survive the Postgres write/read round-trip
         across multiple tables and value categories: positive, negative,
         zero, and -Infinity.
         """
-        import math
+        order_id, conn = self._make_order_and_vs("float-roundtrip")
 
-        order_id, conn = self._make_order_and_vs("float64-roundtrip")
-
-        point = _make_vs_point(water_mass=np.float64(0.987654321))
+        point = _make_vs_point(water_mass=0.987654321)
         point.elements = [
-            core_vs.Element(name="Na", log_molality=-np.float64(3.456)),
+            core_vs.Element(name="Na", log_molality=-3.456),
         ]
         point.es_points = [
             _make_es_point(
                 elements=[
                     core_es.Element(
                         name="Ca",
-                        log_molality=-np.float64(4.567),
-                        mass_fraction=np.float64(0.00123),
+                        log_molality=-4.567,
+                        mass_fraction=0.00123,
                     ),
                 ],
                 aqueous_species=[
                     core_es.AqueousSpecies(
                         name="HCO3-",
-                        log_molality=-np.float64(2.345),
-                        log_activity=-np.float64(2.456),
-                        log_gamma=-np.float64(0.111),
+                        log_molality=-2.345,
+                        log_activity=-2.456,
+                        log_gamma=-0.111,
                     ),
                 ],
                 solid_solutions=[
                     core_es.SolidSolution(
                         name="ss-rt",
-                        log_qk=np.float64(0.0),
-                        affinity=np.float64(0.0),
-                        log_moles=np.float64(-np.inf),
-                        log_mass=np.float64(-np.inf),
-                        log_volume=np.float64(-np.inf),
+                        log_qk=0.0,
+                        affinity=0.0,
+                        log_moles=-math.inf,
+                        log_mass=-math.inf,
+                        log_volume=-math.inf,
                         end_members=[],
                     ),
                 ],
@@ -677,21 +660,21 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
                 solid_solutions=[
                     core_es.SolidSolution(
                         name=f"ss{i}",
-                        log_qk=np.float64(i),
-                        affinity=np.float64(0.0),
-                        log_moles=np.float64(-np.inf),
-                        log_mass=np.float64(-np.inf),
-                        log_volume=np.float64(-np.inf),
+                        log_qk=float(i),
+                        affinity=0.0,
+                        log_moles=-math.inf,
+                        log_mass=-math.inf,
+                        log_volume=-math.inf,
                         end_members=[
                             core_es.EndMember(
                                 name=f"ss{i}_em0",
-                                log_qk=np.float64(0.0),
-                                affinity=np.float64(0.0),
+                                log_qk=0.0,
+                                affinity=0.0,
                             ),
                             core_es.EndMember(
                                 name=f"ss{i}_em1",
-                                log_qk=np.float64(0.0),
-                                affinity=np.float64(0.0),
+                                log_qk=0.0,
+                                affinity=0.0,
                             ),
                         ],
                     )
@@ -749,9 +732,9 @@ class TestRepositoriesIntegration(_RealPostgresTestCase):
                 aqueous_species=[
                     core_es.AqueousSpecies(
                         name=f"sp{i}",
-                        log_molality=-np.float64(1.0),
-                        log_activity=-np.float64(1.1),
-                        log_gamma=-np.float64(0.1),
+                        log_molality=-1.0,
+                        log_activity=-1.1,
+                        log_gamma=-0.1,
                     )
                     for i in range(n_aq)
                 ],
@@ -899,8 +882,8 @@ class TestPostgresSinkWriteBatchIntegration(_RealPostgresTestCase):
         order = _MinimalOrder(name="wb-happy", eleanor_version="test-1.0.0")
         order_id = sink.begin_run(_as_order(order))
 
-        point_a = _make_vs_point(water_mass=np.float64(1.0))
-        point_b = _make_vs_point(water_mass=np.float64(2.0))
+        point_a = _make_vs_point(water_mass=1.0)
+        point_b = _make_vs_point(water_mass=2.0)
         results = [ComputeResult(point=point_a), ComputeResult(point=point_b)]
 
         outcomes = _write_batch(sink, order_id, results)
@@ -933,8 +916,8 @@ class TestPostgresSinkWriteBatchIntegration(_RealPostgresTestCase):
         order = _MinimalOrder(name="wb-savepoint", eleanor_version="test-1.0.0")
         order_id = sink.begin_run(_as_order(order))
 
-        good = _make_vs_point(water_mass=np.float64(1.0))
-        bad = _make_vs_point(water_mass=np.float64(2.0))
+        good = _make_vs_point(water_mass=1.0)
+        bad = _make_vs_point(water_mass=2.0)
         # ``variable_space.water_mass`` is NOT NULL -- forcing it to None
         # surfaces a real ``psycopg.errors.NotNullViolation`` from inside
         # ``insert_point``, which the per-VS-point savepoint must catch.
@@ -986,15 +969,15 @@ class TestStatementProfilerIntegration(_RealPostgresTestCase):
         # is 1000 rows, so a 5-row leaf insert deliberately stays on the
         # ``executemany`` branch and exercises the matching profiler
         # override).
-        point.elements = [core_vs.Element(name=f"el{i}", log_molality=-np.float64(1.0)) for i in range(5)]
+        point.elements = [core_vs.Element(name=f"el{i}", log_molality=-1.0) for i in range(5)]
         point.es_points = [
             _make_es_point(
                 aqueous_species=[
                     core_es.AqueousSpecies(
                         name=f"sp{i}",
-                        log_molality=-np.float64(1.0),
-                        log_activity=-np.float64(1.1),
-                        log_gamma=-np.float64(0.1),
+                        log_molality=-1.0,
+                        log_activity=-1.1,
+                        log_gamma=-0.1,
                     )
                     for i in range(n_aq)
                 ],

@@ -20,16 +20,16 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python 3.14
-        run: uv python install 3.14
+      - name: Set up Python 3.15
+        run: uv python install 3.15
 
       - name: Install dev dependencies
         # --no-install-project skips building the Fortran kernel, which ruff
         # does not need.
-        run: uv sync --python 3.14 --group dev --no-install-project
+        run: uv sync --python 3.15 --group dev --no-install-project
 
       - name: Lint (ruff check)
-        run: uv run --python 3.14 --no-project ruff check eleanor
+        run: uv run --python 3.15 --no-project ruff check eleanor
 
       - name: Format check (ruff format --check)
-        run: uv run --python 3.14 --no-project ruff format --check eleanor
+        run: uv run --python 3.15 --no-project ruff format --check eleanor

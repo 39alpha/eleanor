@@ -22,6 +22,7 @@ from typing import LiteralString, cast
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from eleanor.exceptions import EleanorError
 from eleanor.output.postgres.persistence import connection, migrations, schema
 from eleanor.output.postgres.persistence.migrations import _advisory_lock
@@ -266,19 +267,24 @@ _ES_INSERT: LiteralString = (
 )
 
 
-def _apply_legacy_migrations(conn: psycopg.Connection) -> None:
-    """Apply every migration *preceding* the UUID switch, leaving an integer-keyed schema.
+def _apply_migrations_before(conn: psycopg.Connection, slug: str) -> None:
+    """Apply every migration *preceding* the one named ``slug``.
 
     Selected by slug rather than version number so the split stays correct
     as migrations accumulate on either side of it.
     """
     declared = migrations.discover()
-    switch = next(m for m in declared if m.slug == "switch_to_uuid_primary_keys")
+    split = next(m for m in declared if m.slug == slug)
     with conn.transaction(), conn.cursor() as cur:
         _ = cur.execute(cast(LiteralString, schema.to_create_table_sql(schema.SCHEMA_MIGRATIONS)))
     for mig in declared:
-        if mig.version < switch.version:
+        if mig.version < split.version:
             migrations._apply_one(conn, mig)
+
+
+def _apply_legacy_migrations(conn: psycopg.Connection) -> None:
+    """Apply every migration *preceding* the UUID switch, leaving an integer-keyed schema."""
+    _apply_migrations_before(conn, "switch_to_uuid_primary_keys")
 
 
 def test_migration_backfill_derives_uuids_from_creation_time(clean_db: PostgresDatabaseSettings) -> None:
@@ -373,6 +379,59 @@ def test_migration_backfill_derives_uuids_from_creation_time(clean_db: PostgresD
         row = cur.fetchone()
         assert row is not None
         assert row[0], "pg17_uuidv7 outlived the migration that defined it"
+
+
+def test_migration_moves_overall_affinity_out_of_custom_properties(clean_db: PostgresDatabaseSettings) -> None:
+    """Seed points written by v0.19.0 through v0.25.0, migrate them, and check ``overall_affinity``.
+
+    Those versions stored the overall affinity in ``custom_properties``, and
+    left the key out when EQ6 reported none. ``0010`` moves the value into
+    its own column, reading a missing ``eq6`` value as ``0.0`` and leaving
+    other stages ``NULL``.
+    """
+    conn = connection.connect(clean_db)
+    _apply_migrations_before(conn, "add_overall_affinity_and_reactant_rates")
+
+    created = datetime(2024, 6, 1)
+    order_id, vs_id = uuid.uuid4(), uuid.uuid4()
+    points = [
+        ("eq3", {"pe": 4.0}),
+        ("eq6", {"pe": 4.0, "overall_affinity": 65.594}),
+        ("eq6", {"pe": 4.0}),
+    ]
+    es_ids = [uuid.uuid4() for _ in points]
+    with conn.transaction(), conn.cursor() as cur:
+        _ = cur.execute(
+            "INSERT INTO orders (id, name, eleanor_version, raw, create_date) "
+            "VALUES (%s, 'order', 'test', '{}'::jsonb, %s)",
+            (order_id, created),
+        )
+        _ = cur.execute(
+            "INSERT INTO variable_space (id, order_id, water_mass, temperature, pressure, exit_code, "
+            "create_date, start_date, complete_date) "
+            "VALUES (%s, %s, 1.0, 25.0, 1.0, 0, %s, %s, %s)",
+            (vs_id, order_id, created, created, created),
+        )
+        for es_id, (stage, custom_properties) in zip(es_ids, points, strict=True):
+            _ = cur.execute(
+                'INSERT INTO equilibrium_space (id, variable_space_id, stage, temperature, pressure, "pH", '
+                '"log_fO2", "Eh", log_activity_water, log_ionic_strength, solute_mass, solvent_mass, '
+                "solution_mass, tds, start_date, complete_date, custom_properties) "
+                "VALUES (%s, %s, %s, 25.0, 1.0, 7.0, -70.0, 0.0, 0.0, -3.0, 0.0, 1.0, 1.0, 0.0, %s, %s, %s)",
+                (es_id, vs_id, stage, created, created, Jsonb(custom_properties)),
+            )
+
+    migrations.apply_pending_migrations(conn)
+
+    with conn.cursor() as cur:
+        rows: list[tuple[float | None, dict[str, object]]] = []
+        for es_id in es_ids:
+            _ = cur.execute("SELECT overall_affinity, custom_properties FROM equilibrium_space WHERE id = %s", (es_id,))
+            row = cur.fetchone()
+            assert row is not None
+            rows.append((cast(float | None, row[0]), cast(dict[str, object], row[1])))
+
+    assert rows == [(None, {"pe": 4.0}), (65.594, {"pe": 4.0}), (0.0, {"pe": 4.0})]
 
 
 def test_verify_against_tables_clean_after_migrate(

@@ -1744,7 +1744,6 @@ AFFINITY_CASES = pytest.mark.parametrize(
 )
 
 
-@pytest.mark.xfail(reason="pyeq36 does not yet read the reactant affinities and relative rates", strict=True)
 @AFFINITY_CASES
 def test_convert_eq6_output_reads_the_reactant_affinities_and_relative_rates(
     case: str, first: float, last: float
@@ -1758,13 +1757,12 @@ def test_convert_eq6_output_reads_the_reactant_affinities_and_relative_rates(
         assert reactant.relative_rate == pytest.approx(1.0)
 
 
-@pytest.mark.xfail(reason="pyeq36 does not yet read the affinity of the overall irreversible reaction", strict=True)
 @AFFINITY_CASES
 def test_convert_eq6_output_reads_the_overall_affinity(case: str, first: float, last: float) -> None:
     path = _eq6_path(f"{case}/problem.6o")
 
-    assert path[0].custom_properties["overall_affinity"] == pytest.approx(first)
-    assert path[-1].custom_properties["overall_affinity"] == pytest.approx(last)
+    assert path[0].overall_affinity == pytest.approx(first)
+    assert path[-1].overall_affinity == pytest.approx(last)
 
 
 @pytest.mark.parametrize(("track_path", "expected"), [(False, ["last"]), (True, ["first", "last"])])
@@ -1815,6 +1813,43 @@ def test_convert_step_names_redox_couples(last_eq6_step: object, couple: str | t
 
 def test_convert_step_keeps_the_default_redox_couple(last_eq6_step: object) -> None:
     assert [r.couple for r in convert_step(last_eq6_step).redox_reactions] == ["DEFAULT"]
+
+
+def test_convert_step_reads_a_missing_overall_affinity_as_zero(last_eq6_step: object) -> None:
+    point = convert_step(replace(last_eq6_step, overall_affinity=None))
+
+    assert point.overall_affinity == 0.0
+    assert "overall_affinity" not in point.custom_properties
+
+
+def test_convert_step_keeps_infinite_affinities(last_eq6_step: object) -> None:
+    reactants = [replace(r, affinity=math.inf) for r in last_eq6_step.reactants]
+
+    point = convert_step(replace(last_eq6_step, overall_affinity=math.inf, reactants=reactants))
+
+    assert point.overall_affinity == math.inf
+    assert all(r.affinity == math.inf for r in point.reactants)
+
+
+def test_convert_step_leaves_the_kinetic_rates_unset_in_reaction_progress_mode(last_eq6_step: object) -> None:
+    (reactant,) = convert_step(last_eq6_step).reactants
+
+    assert reactant.rate_mol_per_s is None
+    assert reactant.rate_mol_per_s_cm2 is None
+    assert reactant.surface_area is None
+
+
+def test_convert_step_reads_the_kinetic_rates_of_each_reactant(last_eq6_step: object) -> None:
+    reactants = [
+        replace(r, rate_mol_per_s=1.5e-9, rate_mol_per_s_cm2=3.0e-12, surface_area=500.0)
+        for r in last_eq6_step.reactants
+    ]
+
+    (reactant,) = convert_step(replace(last_eq6_step, reactants=reactants)).reactants
+
+    assert reactant.rate_mol_per_s == 1.5e-9
+    assert reactant.rate_mol_per_s_cm2 == 3.0e-12
+    assert reactant.surface_area == 500.0
 
 
 @pytest.mark.parametrize(

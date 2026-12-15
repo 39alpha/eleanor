@@ -71,6 +71,9 @@ class Reactant:
     log_moles_remaining: float
     log_mass_reacted: float
     log_mass_remaining: float
+    rate_mol_per_s: float | None = None
+    rate_mol_per_s_cm2: float | None = None
+    surface_area: float | None = None
 
 
 @final
@@ -107,6 +110,7 @@ class Point:
     log_xi: float | None = None
     reactant_mass_reacted: float | None = None
     reactant_mass_remaining: float | None = None
+    overall_affinity: float | None = None
     reactants: list[Reactant] = field(default_factory=list)
     start_date: datetime | None = None
     complete_date: datetime | None = None

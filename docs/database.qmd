@@ -800,9 +800,10 @@ SELECT se.*
 |    |    |   | `tds`                                                           | `DOUBLE`   | The total dissolved solute (TDS); dissolved solute mass per kilogram of solution                                                                             | $mg/kg$       |
 |    |    | ✔ | `reactant_mass_reacted`                                         | `DOUBLE`   | The total mass reacted into the system up to this $\xi$ step                                                                                                 | $g$           |
 |    |    | ✔ | `reactant_mass_remaining`                                       | `DOUBLE`   | The total mass remaining to be reacted                                                                                                                       | $g$           |
+|    |    | ✔ | `overall_affinity`                                              | `DOUBLE`   | The affinity of the overall irreversible reaction                                                                                                            | $kcal/mol$    |
 |    |    |   | `start_date`                                                    | `DATETIME` | The datetime when the equilibration started                                                                                                                  |               |
 |    |    |   | `complete_date`                                                 | `DATETIME` | The datetime when the equilibration completed                                                                                                                |               |
-|    |    |   | `custom_properties`                                             | `JSONB`    | Less common solution properties and any non-standard equilibrium properties computed by the kernel, stored as a JSON object                                   |               |
+|    |    |   | `custom_properties`                                             | `JSONB`    | Less common solution properties and any non-standard equilibrium properties computed by the kernel, stored as a JSON object                                  |               |
 
 : {.striped .bordered}
 
@@ -849,7 +850,8 @@ kernel's print settings judiciously, then the first `"eq6"` stage point may have
 a finite `log_xi`. Other examples include:
 
 1. Since mass is not transferred in the `"eq3"` stage, columns such as
-   `reactant_mass_reacted` and `reactant_mass_remaining` will be `NULL`.
+   `reactant_mass_reacted`, `reactant_mass_remaining` and `overall_affinity`
+   will be `NULL`.
 
 Less commonly queried solution properties (such as `mole_fraction_water`,
 `log_gamma_water`, `pe`, `Ah`, charge-balance quantities, solid mass and volume
@@ -933,12 +935,15 @@ SELECT
 |:-: |:-: |:-:|---------------------------                                      |---------   |------------------------------------------------------------                                                                                                  |---------      |
 |    | ✔  |   | [`equilibrium_space_id`](#equilibrium_space)                    | `UUID`     | The id of the equilibrium space point                                                                                                                        |               |
 |    |    |   | `name`                                                          | `VARCHAR`  | The name of the reactant                                                                                                                                     |               |
-|    |    |   | `affinity`                                                      | `DOUBLE`   | The affinity of the reactant                                                                                                                                 |               |
+|    |    |   | `affinity`                                                      | `DOUBLE`   | The affinity of the reactant; `Infinity` if EQ6 reports it as infinite, e.g. for a reactant without thermodynamic data                                       | $kcal/mol$    |
 |    |    |   | `relative_rate`                                                 | `DOUBLE`   | The molar rate of reactant titration relative to the total molar quantity of all reactants                                                                   | $mol/mol$     |
 |    |    |   | `log_moles_reacted`                                             | `DOUBLE`   | The moles of reactant that have been reacted up to this $\xi$ step                                                                                           | $\log{mol}$   |
 |    |    |   | `log_moles_remaining`                                           | `DOUBLE`   | The moles of reactant that remain to be reacted                                                                                                              | $\log{mol}$   |
 |    |    |   | `log_mass_reacted`                                              | `DOUBLE`   | The mass of the reactant that have been reacted up to this $\xi$ step                                                                                        | $\log{kg}$    |
 |    |    |   | `log_mass_remaining`                                            | `DOUBLE`   | The mass of the reactant that remain to be reacted                                                                                                           | $\log{kg}$    |
+|    |    | ✔ | `rate_mol_per_s`                                                | `DOUBLE`   | The rate at which the reactant is titrated; only reported in reaction progress/time mode                                                                     | $mol/s$       |
+|    |    | ✔ | `rate_mol_per_s_cm2`                                            | `DOUBLE`   | The rate at which the reactant is titrated per unit of surface area; only reported in reaction progress/time mode                                            | $mol/s/cm^2$  |
+|    |    | ✔ | `surface_area`                                                  | `DOUBLE`   | The surface area of the reactant; only reported in reaction progress/time mode                                                                               | $cm^2$        |
 
 : {.striped .bordered}
 

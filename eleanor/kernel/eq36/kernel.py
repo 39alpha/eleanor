@@ -1109,11 +1109,6 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
     if step.aqueous_properties.volumetric_properties is not None:
         custom_properties["solution_volume"] = step.aqueous_properties.volumetric_properties.volume
 
-    # DGM: This is a temporary placeholder. The new parsers do not parse overall
-    #      affinity, so we are explicitly setting to avoid KeyErrors down the
-    #      line.
-    custom_properties["overall_affinity"] = 0.0
-
     return es.Point(
         stage="eq6",
         log_xi=safe_log10(step.conditions.xi),
@@ -1157,12 +1152,15 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
         reactants=[
             es.Reactant(
                 name=r.name,
-                affinity=0.0,
-                relative_rate=0.0,
+                affinity=r.affinity,
+                relative_rate=r.relative_rate,
                 log_moles_reacted=safe_log10(r.delta_moles),
                 log_moles_remaining=safe_log10(r.moles),
                 log_mass_reacted=safe_log10(r.delta_mass),
                 log_mass_remaining=safe_log10(r.mass),
+                rate_mol_per_s=r.rate_mol_per_s,
+                rate_mol_per_s_cm2=r.rate_mol_per_s_cm2,
+                surface_area=r.surface_area,
             )
             for r in step.reactants or []
         ],
@@ -1178,5 +1176,6 @@ def convert_step(step: Eq6Step | ReportedError) -> es.Point:
         ],
         reactant_mass_reacted=step.reactant_mass_destroyed or 0.0,
         reactant_mass_remaining=step.reactant_mass_remaining or 0.0,
+        overall_affinity=step.overall_affinity if step.overall_affinity is not None else 0.0,
         custom_properties=cast("dict[str, object]", custom_properties),
     )

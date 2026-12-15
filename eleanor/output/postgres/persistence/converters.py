@@ -314,6 +314,7 @@ def es_point_to_row(point: core_es.Point, variable_space_id: uuid.UUID) -> dict[
         "tds": point.tds,
         "reactant_mass_reacted": point.reactant_mass_reacted,
         "reactant_mass_remaining": point.reactant_mass_remaining,
+        "overall_affinity": point.overall_affinity,
         "start_date": point.start_date,
         "complete_date": point.complete_date,
         "custom_properties": Jsonb(normalize_dict(point.custom_properties, "custom_properties")),
@@ -409,6 +410,9 @@ def es_reactant_to_row(
         "log_moles_remaining": reactant.log_moles_remaining,
         "log_mass_reacted": reactant.log_mass_reacted,
         "log_mass_remaining": reactant.log_mass_remaining,
+        "rate_mol_per_s": reactant.rate_mol_per_s,
+        "rate_mol_per_s_cm2": reactant.rate_mol_per_s_cm2,
+        "surface_area": reactant.surface_area,
     }
 
 

@@ -3,9 +3,11 @@ import os
 import uuid
 from contextlib import nullcontext
 from datetime import datetime
+from typing import cast
 from unittest import TestCase, mock
 
 import numpy as np
+from psycopg.types.json import Jsonb
 import eleanor.equilibrium_space as core_es
 from eleanor.config.kernel import KernelConfig
 from eleanor.exceptions import EleanorError
@@ -292,6 +294,40 @@ class TestConverterShapes(TestCase):
         row = converters.es_point_to_row(point, variable_space_id=42)
         self.assertEqual(set(row.keys()), self._expected_keys(schema.EQUILIBRIUM_SPACE))
         self.assertEqual(row["variable_space_id"], 42)
+
+    def test_es_point_to_row_keeps_an_infinite_overall_affinity_out_of_custom_properties(self) -> None:
+        """
+        Ensure ``overall_affinity`` lands in its own column. EQ6 reports it as
+        infinite for some reactants, and JSONB cannot hold ``Infinity``.
+        """
+        import eleanor.equilibrium_space as core_es
+
+        point = core_es.Point(
+            stage="eq6",
+            temperature=25.0,
+            pressure=1.0,
+            ph=7.0,
+            log_fo2=-60.0,
+            eh=0.1,
+            log_activity_water=-0.01,
+            log_ionic_strength=-2.0,
+            solute_mass=0.1,
+            solvent_mass=1.0,
+            solution_mass=1.1,
+            tds=100.0,
+            elements=[],
+            aqueous_species=[],
+            pure_solids=[],
+            solid_solutions=[],
+            gases=[],
+            redox_reactions=[],
+            overall_affinity=math.inf,
+        )
+        row = converters.es_point_to_row(point, variable_space_id=42)
+        self.assertEqual(row["overall_affinity"], math.inf)
+        custom_properties = row["custom_properties"]
+        assert isinstance(custom_properties, Jsonb)
+        self.assertNotIn("overall_affinity", cast(dict[str, object], custom_properties.obj))
 
     def test_es_pure_solid_to_row_replaces_none_with_neg_inf(self) -> None:
         """
@@ -747,12 +783,39 @@ class TestConverterErrorAndReactantPaths(TestCase):
                 log_moles_remaining=-1.0,
                 log_mass_reacted=-2.0,
                 log_mass_remaining=-1.0,
+                rate_mol_per_s=None,
+                rate_mol_per_s_cm2=None,
+                surface_area=None,
             ),
             equilibrium_space_id=11,
         )
         expected = {c.name for c in schema.EQUILIBRIUM_REACTANTS.columns if not c.identity}
         self.assertEqual(set(row.keys()), expected)
         self.assertEqual(row["equilibrium_space_id"], 11)
+
+    def test_es_reactant_to_row_carries_the_kinetic_rates(self) -> None:
+        """Ensure the rates and surface area reported in time mode reach the row unchanged."""
+        import eleanor.equilibrium_space as core_es
+
+        row = converters.es_reactant_to_row(
+            core_es.Reactant(
+                name="forsterite",
+                affinity=math.inf,
+                relative_rate=1.0,
+                log_moles_reacted=-2.0,
+                log_moles_remaining=-1.0,
+                log_mass_reacted=-2.0,
+                log_mass_remaining=-1.0,
+                rate_mol_per_s=1.5e-9,
+                rate_mol_per_s_cm2=3.0e-12,
+                surface_area=500.0,
+            ),
+            equilibrium_space_id=11,
+        )
+        self.assertEqual(row["affinity"], math.inf)
+        self.assertEqual(row["rate_mol_per_s"], 1.5e-9)
+        self.assertEqual(row["rate_mol_per_s_cm2"], 3.0e-12)
+        self.assertEqual(row["surface_area"], 500.0)
 
     def test_normalize_dict_recurses_through_lists_and_enums(self) -> None:
         payload = {

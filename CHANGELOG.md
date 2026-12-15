@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.25.0] - 2026-12-15
+
+### Added
+
+- **Require eq36==0.5.**
+- **`overall_affinity` to `es.Point`.**
+- **Add kinetic rates and surface area to `es.Reactant`.**
+
+### Changed
+
+- **Replace `eleanor.kernel.eq36.exec`** with `eq36.runners`.
+- **Replace `eleanor.kernel.eq36.parsers`** with `eq36.outputs`.
+- **Replace `eleanor.kernel.eq36.kernel` input file handling** with `eq36.inputs`.
+- **Replace `eleanor.kernel.eq36.lib`** with `eq36.outputs.data1`
+
 ## [v0.25.0] - 2026-10-13
 
 ### Added
